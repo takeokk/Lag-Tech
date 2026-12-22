@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Lag-Tech｜ゲーミングイベント用PCリアルタイムモニタリングツール</title>
+<meta name="description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Lag-Tech｜ゲーミングイベント用PCリアルタイムモニタリングツール">
+<meta property="og:description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！">
+<meta property="og:url" content="https://takeokk.github.io/Lag-Tech/">
+<meta property="og:image" content="https://takeokk.github.io/Lag-Tech/img/ogp.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15181c);--ink:light-dark(#1c2026,#eceef1);--sub:light-dark(#59616c,#a9b1bc);--warm:light-dark(#fff6e0,#2b2516);--line:light-dark(#dadee4,#363c45)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.8 "Noto Sans JP","Yu Gothic UI","Hiragino Sans",sans-serif;overflow-x:clip}
+section,header,footer{padding:clamp(40px,6vw,80px) max(5vw,16px,calc(50vw - 560px))}
+h1,h2,h3{line-height:1.35;margin-block:0;font-weight:900;text-wrap:balance;word-break:auto-phrase}
+h2{font-size:clamp(25px,3.2vw,36px)}
+h3{font-size:20px}
+p{margin-block:14px 0;max-width:42em}
+header{background:light-dark(#eef1f4,#1c2026);display:flow-root;position:relative;padding-bottom:0}
+h1 span{display:block;font-size:clamp(19px,2.5vw,29px);line-height:1.45}
+h1{font-size:clamp(50px,8vw,92px);line-height:1.1}
+header p{font-size:clamp(17px,1.9vw,21px);font-weight:700;max-width:none}
+header .shot{margin-top:clamp(26px,3vw,40px);margin-bottom:-90px}
+.first{padding-top:calc(90px + clamp(32px,4vw,56px))}
+.shot{overflow-x:auto;border:1px solid var(--line);background:#f5f6f8}
+.shot img{display:block;width:100%;height:auto}
+figure{margin:28px 0 0}
+header .get{margin-top:22px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}.get a{background:#168048;color:#fff;text-decoration:none;font-size:18px;padding:11px 24px}.get a:hover{background:#0f6638}a:focus-visible{outline:3px solid currentColor;outline-offset:3px}.get small{font-size:14px;font-weight:400}li a{color:inherit;font-weight:700}
+.more h3{font-size:23px;margin-top:52px}.more h2+h3,.more h3:first-child{margin-top:32px}.more p{margin-top:8px}.more figure{margin-top:20px}
+figcaption{font-size:14px;color:var(--sub);margin-top:8px}
+kbd{font:inherit;font-weight:700;white-space:nowrap}
+dl{display:grid;grid-template-columns:5em minmax(0,1fr);gap:6px 12px;margin-block:20px 0}
+dt{font-weight:700}dd{margin:0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px clamp(28px,5vw,72px)}
+ul,ol{margin:18px 0 0;padding-left:1.4em}li{margin-top:10px}
+section+section{border-top:1px solid var(--line)}
+.ask{background:var(--warm)}
+footer{color:var(--sub);font-size:14px;padding-block:28px}
+@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.shot img{width:auto;max-width:none;height:auto}.shot img{width:780px}.shot .fit{width:620px}}
+@media print{@page{size:A4;margin:12mm 0}:root{color-scheme:light}body{font-size:11pt;line-height:1.65}header,.ask{print-color-adjust:exact;-webkit-print-color-adjust:exact}section,header,footer{padding-inline:14mm}section{padding-block:8mm;break-inside:avoid}header .shot{margin-bottom:-60px}header{padding-top:10mm}.first{padding-top:calc(60px + 8mm)}h1{font-size:44pt}h1 span{font-size:15pt}h2{font-size:18pt}h3{font-size:12.5pt}figure,.shot,li,dl{break-inside:avoid}h2,h3{break-after:avoid}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.shot img,.shot .fit{width:100%}.keep{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+<h1><span>ゲーミングイベント用PC<wbr>リアルタイムモニタリングツール</span>Lag-Tech</h1>
+<p>ラグや遅延の原因を随時監視！<wbr>ゲームに影響を及ぼさずにトラブル解決をサポート！</p>
+<p class="get"><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.5.0/Lag-Tech-0.5.0.zip">試験版 0.5.0 をダウンロード</a> <small>Windows 64ビット用・zip 42MB</small></p>
+<div class="shot"><img src="img/ok.png" width="1890" height="1131" alt="健康診断の画面。上の緑の帯に「正常」、その下に電源、GPU、CPU、映像出力、オーディオ、コントローラーなどの状態が並んでいる"></div>
+</header>
+
+<section class="first">
+<h2>軽量・インストール不要！<wbr>開くだけで、PCの健康を常時診断</h2>
+<p>電源、映像、音、コントローラーなどの状態を見張り続けます。問題が見つかると、上の帯の色と文字が変わり、内容と対処が一覧の先頭に出ます。</p>
+<figure><div class="shot"><img src="img/found.png" width="1870" height="134" loading="lazy" alt="一覧の先頭に、音の出力がコントローラーに切り替わっているという「異常」と、144Hz対応のモニターが60Hzで動いているという「注意」が出ている"></div>
+<figcaption>音がコントローラーに移り、144Hz のモニターが 60Hz で動いていた例。「▶修復」の行は、ダブルクリックでその場で直すか、Windows の設定画面を開きます。</figcaption></figure>
+</section>
+
+<section>
+<h2>起動しているだけで、ログを取得</h2>
+<p>ラグやカクつきの原因になりそうなことを検知すると、時刻つきで「イベント」タブに表示します。画面を閉じても記録は続くので、あとから見返せます。</p>
+<figure><div class="shot"><img src="img/log.png" width="1890" height="516" loading="lazy" alt="イベントの画面。Windows Update がCPUを34%使用、カクつき最大58.3ms、音声の出力先の変更などが、時刻つきで並んでいる"></div>
+<figcaption>カクつきの4秒前に、Windows Update が CPU を使い始めていた例。読み込み中のカクつきは「参考」として分けます。</figcaption></figure>
+</section>
+
+<section>
+<h2>PC内部だけでなく、<wbr>電源が原因の問題までモニタリング</h2>
+<p>電源ケーブルの抜けや AC アダプターの力不足に加え、GPU が電力不足で性能を落としたときも知らせます。コンセント、タコ足配線、電源ユニットなど、確認する場所も表示します。</p>
+<figure><div class="shot"><img src="img/power.png" width="1870" height="134" loading="lazy" alt="一覧の先頭に、電力の供給について「不足の疑い」という異常が出て、コンセント・タコ足配線・電源ユニットを確認するよう案内している"></div></figure>
+</section>
+
+<section>
+<h2>デバイスやコントローラーの<wbr>接続モードも監視</h2>
+<p>コントローラーが XInput と PlayStation のどちらのモードか、USB と Bluetooth のどちらでつながっているかが分かります。対戦中に抜けたときも、時刻を記録します。</p>
+<figure><div class="shot"><img src="img/pads.png" width="1890" height="330" loading="lazy" alt="コントローラーの画面。アーケードコントローラーはXInputでUSB接続、Wireless ControllerはPlayStationモードでBluetooth接続と出ている"></div></figure>
+</section>
+
+<section>
+<h2>現場で役立つ機能も搭載</h2>
+<div class="more">
+<h3>今ラグった！（タイムスタンプ）</h3>
+<p>原因になりそうなことは、押さなくても自動で記録されます。ラグを感じた瞬間に <kbd>Ctrl + Shift + M</kbd> を押すと、その時刻に印をつけ、約30秒後に前後の記録から原因の候補をまとめます。</p>
+<figure><div class="shot"><img src="img/mark.png" width="1890" height="276" loading="lazy" alt="13時24分40秒の「今ラグった」に対して、原因候補として「Windows Update が CPU を34%使用」と出ている"></div></figure>
+<h3>再生デバイスの自動切換</h3>
+<p>コントローラーをつないで音の出力先が変わっても、決めておいた機器へ約5秒で戻します。最初はオフなので、「設定」でオンにしてください。</p>
+<figure><div class="shot"><img class="fit" src="img/audio.png" width="1400" height="78" loading="lazy" alt="設定画面の「音声の自動復帰」。ヘッドホンを選び、「出力先が変わったら、約5秒後に戻す」にチェックが入っている"></div></figure>
+<h3>複数台の設定比較</h3>
+<p>各台のチェック結果を USB メモリに集めると、1台だけ設定や部品が違う PC を一覧で探せます。</p>
+<figure><div class="shot"><img src="img/fleet.png" width="1890" height="385" loading="lazy" alt="全台比較の画面。8台のうち、3番台はメモリが少なく、5番台は60Hz、7番台はGPUドライバーが違うと出ている"></div></figure>
+</div>
+</section>
+
+<section>
+<div class="two">
+<div class="keep"><h2>安心して使うために</h2>
+<ul>
+<li>診断の記録を、自動で外部に送ることはありません。</li>
+<li>キー入力、画面、通信の中身は記録しません。</li>
+<li>ゲームのファイルや動作は書き換えません。</li>
+<li>一括適用で変えた設定は、ボタンで元に戻せます（音の出力先を除く）。</li>
+<li>PC を返すときは「後片付け」で、設定を戻し、本体の記録を消せます。</li>
+</ul></div>
+<div class="keep"><h2>できないこと</h2>
+<ul>
+<li>ラグそのものを自動で直すことはできません。原因を探す手伝いをします。</li>
+<li>ボタンを押してから画面が動くまでの遅れは測れません。</li>
+<li>コンセントの電圧は測れません。電力不足は、GPU の反応から「疑い」として知らせます。</li>
+<li>ゲームによっては、カクつきを測れないことがあります。確認できているのはストリートファイター6 です。</li>
+</ul></div>
+</div>
+</section>
+
+<section class="ask">
+<h2>テストに協力してくださる方へ</h2>
+<p>試験版（0.5.0）です。動作の確認は、まだ開発用の PC が中心です。いろいろな PC で試した結果を集めています。</p>
+<div class="two" style="margin-top:32px">
+<div class="keep"><h3>始め方</h3>
+<ol>
+<li><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.5.0/Lag-Tech-0.5.0.zip">zip をダウンロード</a>して展開します。</li>
+<li>LagTech.exe を開き、確認が出たら「はい」を押します。</li>
+<li>いつもどおりゲームで遊びます。画面は × で閉じても、見張りは続きます。</li>
+</ol>
+<p>「WindowsによってPCが保護されました」と出たら、「詳細情報」→「実行」で開けます。署名のない試験版のためです。セキュリティソフトに止められたときは、無理に解除せず教えてください。</p></div>
+<div class="keep"><h3>教えてほしいこと</h3>
+<ul>
+<li>カクつきの表示は、体感と合っていましたか</li>
+<li>出てきた原因候補は、合っていそうでしたか</li>
+<li>間違っていそうな「注意」や「異常」はありましたか</li>
+<li>Lag-Tech を動かして、ゲームが重くなりませんでしたか</li>
+</ul>
+<p>感想といっしょに、LagTech.exe と同じ場所にできる「logs」フォルダを zip にして、テストを依頼した人に直接送ってください。PC の構成や、音声機器・アプリの名前が入っているので、誰でも見られる場所には載せないでください。</p></div>
+</div>
+</section>
+
+<section>
+<h2>イベントで使う前に確認すること</h2>
+<ul>
+<li>PC の貸出元や会場に、ソフトを持ち込んで動かす許可を取ってください。</li>
+<li>カクつきの計測には、管理者の権限が必要です。</li>
+<li>セキュリティソフトに止められないか、当日までに1台で試してください。</li>
+<li>再起動で元に戻る PC では、記録の保存先を USB メモリにしてください。</li>
+</ul>
+</section>
+<footer><p>画面は見本です。台番号、機器名、数値は架空のものです。</p></footer>
+</body>
+</html>
