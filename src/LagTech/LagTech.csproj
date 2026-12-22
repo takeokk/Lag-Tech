@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>LagTech</AssemblyName>
+    <RootNamespace>LagTech</RootNamespace>
+    <Version>0.5.0</Version>
+    <Product>Lag-Tech</Product>
+    <AssemblyTitle>Lag-Tech PC ラグ診断ツール</AssemblyTitle>
+    <SatelliteResourceLanguages>ja</SatelliteResourceLanguages>
+    <SelfContained>true</SelfContained>
+    <DebugType>none</DebugType>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <!-- 常駐時の負荷を抑える: バックグラウンドGCスレッドを作らず、メモリを早めに返す -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <!-- 配布版だけ昇格を求める。開発中の自動確認では -p:NoElevate=true を付ける -->
+  <PropertyGroup Condition="'$(NoElevate)' != 'true'">
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(NoElevate)' == 'true'">
+    <DefineConstants>$(DefineConstants);DEV</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LagTech.Tests" />
+  </ItemGroup>
+  <!-- 圧縮は誤検知を招きやすいので使わない（SPEC §5.1） -->
+  <PropertyGroup>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+  </PropertyGroup>
+</Project>

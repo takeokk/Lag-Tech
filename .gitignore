@@ -1,0 +1,15 @@
+bin/
+obj/
+artifacts/
+dist/
+logs/
+settings.json
+.vs/
+*.user
+.vscode/
+# 手元の作業メモと、公開前の下書き
+CLAUDE.md
+CONTEXT.md
+LOG.md
+.claude/
+紹介/

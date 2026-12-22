@@ -1,0 +1,303 @@
+using LagTech.Actions;
+using LagTech.Core;
+using LagTech.Profiles;
+using LagTech.Providers;
+using LagTech.UI;
+
+// 外部ライブラリを使わない簡易テスト。失敗があれば終了コード 1。
+int failed = 0, passed = 0;
+void Test(string name, Action body)
+{
+    try { body(); passed++; }
+    catch (Exception e) { failed++; Console.WriteLine($"FAIL {name}: {e.Message}"); }
+}
+static void Eq<T>(T want, T got) { if (!EqualityComparer<T>.Default.Equals(want, got)) throw new Exception($"期待 {want} / 実際 {got}"); }
+static void True(bool c, string why = "条件が偽") { if (!c) throw new Exception(why); }
+string Temp() { var d = Path.Combine(Path.GetTempPath(), "LagTechTest-" + Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(d); return d; }
+
+Test("リングバッファは古いものから捨てる", () =>
+{
+    var b = new RingBuffer<int>(3); for (int i = 1; i <= 5; i++) b.Add(i);
+    True(b.Latest().SequenceEqual([3, 4, 5])); True(b.Latest(2).SequenceEqual([4, 5]));
+    True(b.LatestWhile(x => x >= 4).SequenceEqual([4, 5]));
+    True(b.LatestWhile(x => x >= 10).Count == 0);
+    True(b.LatestWhile(x => x >= 1).SequenceEqual([3, 4, 5]));
+});
+Test("主要なプロバイダーとストアは二重 Dispose しても安全", () =>
+{
+    var d = Temp();
+    var s = new SessionStore(d, "b", "s-dup", "", "t"); s.Dispose(); s.Dispose();
+    var c = new CpuProvider(); c.Dispose(); c.Dispose();
+    var a = new AudioProvider(); a.Dispose(); a.Dispose();
+    var p = new PingProvider(); p.Dispose(); p.Dispose();
+    if (GpuProvider.Create() is { } g) { g.Dispose(); g.Dispose(); }
+});
+Test("起動の種類を判別し、同じ起動は同じ ID になる", () =>
+{
+    var t = new DateTime(2026, 12, 21, 2, 39, 3, DateTimeKind.Utc);
+    Eq(BootType.FastStartup, BootInfo.FromEvent(t, 1).Type); Eq(BootInfo.FromEvent(t, 1).BootId, BootInfo.FromEvent(t, 1).BootId);
+    var now = new DateTime(2026, 12, 21, 12, 0, 10, DateTimeKind.Utc);
+    Eq(BootInfo.FromUptime(now, 3_600_000).BootId, BootInfo.FromUptime(now.AddSeconds(60), 3_661_000).BootId); True(BootInfo.FromUptime(now, 1000).Estimated);
+});
+Test("履歴の保存と読み込み、異常終了の判別、壊れた行の読み飛ばし", () =>
+{
+    var d = Temp();
+    using (var s = new SessionStore(d, "bootA", "s1", "1", "t")) { s.AddEvent(new(1000, EventKind.Power, Level.Bad, "電源\"断\"", "bootA", "s1")); s.AddSample(Sample.Empty(1), "bootA"); }
+    var past = SessionStore.LoadPast(d); Eq(1, past.Count); True(past[0].CleanExit); Eq("電源\"断\"", past[0].Events[0].Message); Eq("bootA", past[0].BootId);
+    var f = Directory.GetFiles(d)[0]; var lines = File.ReadAllLines(f);
+    File.WriteAllText(f, string.Join("\n", lines[..^1]) + "\n{\"t\":\"event\",\"at\":12"); // 電源断で書きかけになった状態
+    past = SessionStore.LoadPast(d); True(!past[0].CleanExit); Eq(1, past[0].Events.Count);
+});
+Test("保存先がなくなってもメモリに残し、戻れば書く", () =>
+{
+    var d = Temp(); var blocked = Path.Combine(d, "file"); File.WriteAllText(blocked, "x");
+    using var s = new SessionStore(Path.Combine(blocked, "logs"), "b", "s2", "", "t"); s.AddEvent(new(1, EventKind.Audio, Level.Info, "保持", "b", "s2")); s.FlushNow();
+    True(s.LastError is not null, "エラーになるはず"); s.ChangeDirectory(Path.Combine(d, "ok")); s.FlushNow();
+    True(s.LastError is null); Eq("保持", SessionStore.LoadPast(Path.Combine(d, "ok"))[0].Events[0].Message);
+});
+Test("容量の上限を超えたら古い記録から消す", () =>
+{
+    var d = Temp(); File.WriteAllText(Path.Combine(d, "session-20200101-000000-old.jsonl"), new string('x', 5000)); File.WriteAllText(Path.Combine(d, "other.txt"), "x");
+    using (var s = new SessionStore(d, "b", "s3", "", "t", 1000)) s.FlushNow();
+    True(!File.Exists(Path.Combine(d, "session-20200101-000000-old.jsonl"))); True(File.Exists(Path.Combine(d, "other.txt")));
+});
+Test("復元ソフトの判定", () =>
+{
+    True(!RestoreGuard.IsRestored(null, null, "b1"), "初回"); True(!RestoreGuard.IsRestored(new("x", "b1", "s"), new("x", "b1", "s"), "b2"), "通常の再起動");
+    True(RestoreGuard.IsRestored(null, new("x", "b1", "s"), "b2"), "本体側だけ消えた"); True(!RestoreGuard.IsRestored(null, new("x", "b1", "s"), "b1"), "同じ起動中"); True(!RestoreGuard.IsRestored(null, new("x", "b1", null), "b2"), "旧版の目印");
+    var local = Temp(); var a = Temp(); var b = Temp(); // 新旧2つのフォルダを交互に使っても誤判定しない
+    foreach (var (d, boot) in new[] { (a, "b1"), (b, "b2"), (a, "b3"), (b, "b4") }) True(!RestoreGuard.CheckAndMark(d, boot, local), "別フォルダとの混同");
+    foreach (var f in Directory.GetFiles(local)) File.Delete(f); True(RestoreGuard.CheckAndMark(a, "b5", local), "復元の検知");
+});
+
+var profile = new Profile();
+SystemState Good() => new()
+{
+    Elevated = true, GpuName = "NVIDIA GeForce RTX 4070", GameMode = true, Now = Sample.Empty(0) with { Cpu = 10, Mem = 40, GpuTemp = 60, GpuPower = 100, CpuPerf = 100, Dpc = 0 },
+    Power = new(true, false, false, 100, 0, PowerProvider.Balanced, "バランス", "標準", true, true, [PowerProvider.Balanced]),
+    Displays = [new("DISPLAY1", "NVIDIA GeForce RTX 4070", 1920, 1080, 143.98, 144, true, false, false)],
+    Audio = [new("a", "スピーカー", true, true), new("m", "マイク", false, true)], Network = new(true, false, 1000, false),
+    Faults = new([], DateTime.Now.AddDays(-30), true),
+};
+Level L(SystemState s, string cat, string? item = null) => Diagnosis.Evaluate(s, profile).Where(r => r.Category == cat && (item is null || r.Item.Contains(item))).Select(r => r.Level).Max();
+var sw = new PowerInfo(true, true, false, 80, 0, PowerProvider.Balanced, "バランス", "標準", true, true, [PowerProvider.Balanced]);
+
+Test("正常な台は注意も異常も出ない", () => True(Diagnosis.Worst(Diagnosis.Evaluate(Good(), profile)) <= Level.Info, string.Join(",", Diagnosis.Evaluate(Good(), profile).Where(r => r.Level > Level.Info))));
+Test("AC 接続中の放電は異常", () => Eq(Level.Bad, L(Good() with { Power = sw with { Discharging = true, RateMw = -12000 } }, "電源・給電", "給電")));
+Test("電力ブレーキは異常、電力上限だけでは正常", () =>
+{
+    var s = Good(); Eq(Level.Bad, L(s with { Now = s.Now with { GpuReasons = GpuReason.PowerBrake } }, "GPU")); Eq(Level.Ok, L(s with { Now = s.Now with { GpuReasons = GpuReason.SwPowerCap } }, "GPU"));
+});
+Test("電力ブレーキは電源・給電にも出し、収まった後も5分間残す", () =>
+{
+    var s = Good(); Eq(Level.Bad, L(s with { Now = s.Now with { GpuReasons = GpuReason.PowerBrake } }, "電源・給電", "電力の供給"));
+    LagEvent E(string m) => new(1000, EventKind.GpuThrottle, Level.Bad, m, "b", "s");
+    Eq(Level.Bad, L(s with { Recent = [E(Diagnosis.PowerBrakeText + "（疑い）")] }, "電源・給電", "電力の供給")); Eq(Level.Ok, L(s with { Recent = [E("GPU が過熱でクロックを下げました")] }, "電源・給電"));
+});
+Test("59.94Hz は正常、30Hz は異常、144Hz 対応で 60Hz は注意", () =>
+{
+    DisplayInfo D(double hz, double max) => new("D", "NVIDIA", 1920, 1080, hz, max, true, false, false);
+    Eq(Level.Ok, L(Good() with { Displays = [D(59.94, 60)] }, "映像出力")); Eq(Level.Bad, L(Good() with { Displays = [D(30, 60)] }, "映像出力")); Eq(Level.Warn, L(Good() with { Displays = [D(60, 144)] }, "映像出力"));
+});
+Test("内蔵 GPU への誤接続", () =>
+{
+    Eq(Level.Bad, L(Good() with { Displays = [new("D", "Intel(R) UHD Graphics 770", 1920, 1080, 144, 144, true, false, false)] }, "映像出力", "接続先"));
+    True(!Diagnosis.IsIntegrated("Intel(R) Arc(TM) B580 Graphics")); True(Diagnosis.IsIntegrated("AMD Radeon(TM) Graphics")); True(!Diagnosis.IsIntegrated("AMD Radeon RX 7800 XT"));
+});
+Test("DualSense への音声切替は異常", () => Eq(Level.Bad, L(Good() with { Audio = [new("p", "スピーカー (Wireless Controller)", true, true)] }, "オーディオ", "出力")));
+Test("過去の起動の異常は参考、今回の起動の異常は異常", () =>
+{
+    FaultHistory H(bool cur) => new([new(DateTime.Now, "GPUドライバー停止", "", cur)], DateTime.Now.AddDays(-30), true);
+    Eq(Level.Info, L(Good() with { Faults = H(false) }, "過去の異常")); Eq(Level.Bad, L(Good() with { Faults = H(true) }, "過去の異常"));
+});
+Test("古い記録がなければ「異常なし」と言わない", () => Eq("記録なし", Diagnosis.Evaluate(Good() with { Faults = new([], DateTime.Now.AddMinutes(-5), true) }, profile).Single(r => r.Category == "過去の異常").Value));
+Test("有線 100Mbps は注意、未接続は参考", () => { Eq(Level.Warn, L(Good() with { Network = new(true, false, 100, false) }, "ネットワーク")); Eq(Level.Info, L(Good() with { Network = NetworkState.None }, "ネットワーク")); });
+
+Test("原因候補は前後30秒の範囲だけ見る", () =>
+{
+    LagEvent E(long at, string m) => new(at, EventKind.ProcessSpike, Level.Warn, m, "b", "s");
+    var c = CauseFinder.Find([Sample.Empty(100_000)], [E(95_000, "近い"), E(10_000, "遠い")], 100_000, profile); True(c.Any(x => x.Contains("近い"))); True(!c.Any(x => x.Contains("遠い")));
+    True(CauseFinder.Find([], [], 0, profile)[0].Contains("見当たりません"));
+});
+Test("全台比較は多数派と違う台を出し、同じ台は最新だけ使う", () =>
+{
+    StationReport R(string st, string key, string drv, int day) => new(st, key, new DateTime(2026, 1, day), "p", Level.Ok, new() { ["GPUドライバー"] = drv, ["CPU"] = "同じ" }, []);
+    var rows = Fleet.Compare([R("1", "a", "551", 1), R("2", "b", "551", 1), R("3", "c", "537", 1)]); Eq(1, rows.Count); Eq("551", rows[0].Majority); Eq("537", rows[0].Outliers["3"]);
+    Eq("（ばらばら）", Fleet.Compare([R("1", "a", "1", 1), R("2", "b", "2", 1)])[0].Majority);
+    var d = Temp(); Json.Save(Path.Combine(d, "check-1.json"), R("1", "a", "old", 1)); Json.Save(Path.Combine(d, "check-2.json"), R("1", "a", "new", 2)); File.WriteAllText(Path.Combine(d, "check-3.json"), "{broken");
+    var l = Fleet.Load(d); Eq(1, l.Count); Eq("new", l[0].Config["GPUドライバー"]);
+});
+Test("後片付けは自分のファイルだけを消す", () =>
+{
+    var d = Temp(); var m = Path.Combine(d, "0123456789"); Directory.CreateDirectory(m); var usb = Temp(); var c = Temp();
+    File.WriteAllText(Path.Combine(m, "session-1.jsonl"), "a"); File.WriteAllText(Path.Combine(m, "memo.txt"), "大事"); File.WriteAllText(Path.Combine(c, "canary.json"), "{}");
+    var (ok, _) = Cleanup.CopyLogs(d, usb); True(ok); True(File.Exists(Path.Combine(usb, "0123456789", "session-1.jsonl")));
+    Cleanup.DeleteLocal(d, c); True(!File.Exists(Path.Combine(m, "session-1.jsonl"))); True(File.Exists(Path.Combine(m, "memo.txt"))); True(!Directory.Exists(c));
+    var (bad, _) = Cleanup.CopyLogs(usb, Path.Combine(m, "memo.txt")); True(!bad, "コピーできない先では失敗するはず");
+});
+Test("保存先を変えても「元に戻す」の記録を引き継ぐ", () =>
+{
+    var a = Temp(); var b = Temp(); var local = Temp(); Json.Save(Path.Combine(a, "undo.json"), new UndoRecord { Profile = "x" });
+    True(new SettingsApplier(a, local).MoveTo(b).HasUndo); True(!new SettingsApplier(a, local).HasUndo);
+});
+Test("コントローラーのモードと接続方式", () =>
+{
+    Eq("XInput", ControllerProvider.ModeOf(@"\\?\HID#VID_045E&PID_028E&IG_00#7", 0x045E, 0x028E)); Eq("PS5", ControllerProvider.ModeOf(@"\\?\HID#VID_054C&PID_0CE6&MI_03", 0x054C, 0x0CE6));
+    Eq("Bluetooth", ControllerProvider.ConnectionOf(@"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6")); Eq("USB", ControllerProvider.ConnectionOf(@"\\?\HID#VID_054C&PID_0CE6&MI_03"));
+});
+Test("フレーム間隔とカクつきの集計", () =>
+{
+    long t = new DateTime(2026, 1, 1).ToFileTime(); FrameTimeProvider.SetTarget(77, 20); var sp = new List<FrameSpike>(); FrameTimeProvider.Take(sp);
+    for (int i = 0; i < 10; i++) FrameTimeProvider.Record(77, t += 166_667); FrameTimeProvider.Record(77, t += 400_000); FrameTimeProvider.Record(77, t += 50_000_000); FrameTimeProvider.Record(88, t);
+    var r = FrameTimeProvider.Take(sp); Eq(10, r.Frames); Eq(5000f, r.MaxMs); Eq(2, sp.Count); True(Math.Abs(r.Fps - 52.6f) < 0.2f, $"fps {r.Fps}"); FrameTimeProvider.Record(77, t += 200_000_000); // 20秒の停止は数えない
+     Eq(0, FrameTimeProvider.Take(sp).Frames);
+});
+Test("受信の途切れは対戦中だけ数え、ゲーム以外を無視する", () =>
+{
+    byte[] P(int pid, byte peer = 1) { var b = new byte[28]; BitConverter.TryWriteBytes(b, pid); b[4] = 100; b[8] = peer; return b; }
+    long t = new DateTime(2026, 1, 1).ToFileTime(); var g = new List<FlowGap>(); FlowProvider.SetTarget(0, 100); FlowProvider.SetTarget(77, 100); FlowStats r = default;
+    FlowProvider.Record(43, P(77), t); FlowProvider.Record(43, P(77), t += 2_000_000); FlowProvider.Take(g); Eq(0, g.Count);
+    for (int s = 0; s < 5; s++) { for (int i = 0; i < 60; i++) FlowProvider.Record(43, P(77), t += 166_667); r = FlowProvider.Take(g); }
+    True(r.Active); Eq(60, r.Packets); Eq(0, g.Count);
+    FlowProvider.Record(43, P(77), t += 2_500_000); FlowProvider.Record(43, P(88), t); FlowProvider.Record(42, P(77), t); r = FlowProvider.Take(g); Eq(1, g.Count); Eq(250f, g[0].Ms); Eq(1, r.Packets);
+    for (int i = 0; i < 5; i++) r = FlowProvider.Take(g); True(!r.Active, "対戦の終了");
+    FlowProvider.BeginBytes(); FlowProvider.Record(11, P(88), t); FlowProvider.Record(11, P(77), t); Eq((88, 100L), FlowProvider.EndBytes()); FlowProvider.Record(43, new byte[5], t);
+});
+Test("ping の集計: 1回の損失では騒がず、無応答の機器を異常にしない", () =>
+{
+    float N = float.NaN; var one = PingStats.From([.. Enumerable.Repeat(10f, 30), N]); True(!one.LossBad(1)); Eq(10f, one.AvgMs);
+    True(PingStats.From([.. Enumerable.Repeat(10f, 30), N, N]).LossBad(1)); True(!PingStats.From(Enumerable.Repeat(N, 60).ToList()).LossBad(1)); Eq(10f, PingStats.From([10, 20, 10, 20]).JitterMs);
+    Eq(Level.Info, L(Good() with { Gateway = PingStats.From(Enumerable.Repeat(N, 60).ToList()) }, "ネットワーク")); Eq(Level.Warn, L(Good() with { Gateway = PingStats.From(Enumerable.Repeat(40f, 60).ToList()) }, "ネットワーク"));
+});
+Test("原因の場所を手前から絞り込む", () =>
+{
+    Sample S(float gw = 2, float ext = 20, float gap = 0) => Sample.Empty(0) with { GatewayMs = gw, ExternalMs = ext, UdpGapMs = gap };
+    LagPlace P(params Sample[] s) => NetLocator.Locate(s, profile).place;
+    Eq(LagPlace.None, P(S(), S())); Eq(LagPlace.Pc, P(S(gw: 80) with { Spikes = 1, FrameMaxMs = 120 })); Eq(LagPlace.Lan, P(S(gw: 80, ext: 200), S())); Eq(LagPlace.Line, P(S(), S(ext: 250), S()));
+    Eq(LagPlace.Peer, P(S(gap: 300), S())); Eq(LagPlace.Unknown, P(S(ext: float.NaN, gap: 300))); Eq(LagPlace.None, P(Sample.Empty(0)));
+});
+Test("Passive では ping を一切送らない。宛先の形式を確かめる", () =>
+{
+    using var p = new PingProvider(); p.Configure(false, System.Net.IPAddress.Loopback, "127.0.0.1"); Thread.Sleep(1300); Eq(0, p.SentCount); True(!p.ExternalSet);
+    p.Configure(true, System.Net.IPAddress.Loopback, ""); Thread.Sleep(2300); True(p.SentCount > 0); True(p.Gateway.Replied); Eq(0, p.External.Count);
+    True(PingProvider.IsValidTarget("www.example.jp")); True(PingProvider.IsValidTarget("")); True(!PingProvider.IsValidTarget("https://example.jp/a")); True(!PingProvider.IsValidTarget("a b"));
+});
+Test("fps は届いた数ではなく描画の間隔から求める", () =>
+{
+    long t = new DateTime(2026, 1, 2).ToFileTime(); FrameTimeProvider.SetTarget(66, 20); var sp = new List<FrameSpike>(); FrameTimeProvider.Take(sp);
+    foreach (int n in new[] { 36, 200, 90 }) { for (int i = 0; i < n; i++) FrameTimeProvider.Record(66, t += 83_333); True(Math.Abs(FrameTimeProvider.Take(sp).Fps - 120) < 0.5); }
+});
+Test("読み込み中のカクつきは1行の参考にまとめ、プレイ中は最初とまとめだけ残す", () =>
+{
+    var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
+    void Run(int from, int to, Func<int, double> spike, Func<int, bool>? load = null) { for (int i = from; i < to; i++) o.AddRange(f.Step(t0 + i * 1000, true, load?.Invoke(i) ?? false, spike(i) is > 0 and var ms ? [(t0 + i * 1000 - 200, ms)] : [])); }
+    Run(0, 100, i => i is >= 2 and < 14 ? 100 : 0); Eq(1, o.Count); Eq(Level.Info, o[0].Level); True(o[0].Message.Contains("計12回")); // 起動直後
+    o.Clear(); Run(100, 200, i => i is >= 110 and < 120 ? 60 : 0); Eq(2, o.Count); Eq(Level.Bad, o[0].Level); True(o[1].Message.Contains("計10回")); // プレイ中
+    o.Clear(); Run(200, 300, i => i == 250 ? 25 : 0); Eq(1, o.Count); Eq(Level.Warn, o[0].Level); // 単発
+    o.Clear(); Run(300, 400, i => i is >= 310 and < 320 ? 200 : 0, i => i is >= 312 and < 318); Eq(1, o.Count); Eq(Level.Info, o[0].Level); // ローディング（負荷の計測が遅れて始まる）
+    o.Clear(); Run(400, 460, i => 40); True(o.Count == 1 && o[0].Level == Level.Bad, "続く低フレームは読み込み扱いにしない"); o = f.Finish(); Eq(1, o.Count); Eq(0, f.Finish().Count);
+    o.Clear(); f = new(33.3); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 1 && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
+    True(SpikeFolder.LooksLoading(60, 0, 20)); True(!SpikeFolder.LooksLoading(60, 0, 90)); True(!SpikeFolder.LooksLoading(20, 5, 20)); True(SpikeFolder.LooksLoading(5, 200, 90));
+});
+Test("音声の自動復帰: 5秒待って戻し、繰り返したら止める", () =>
+{
+    var p = new Profile(); var k = new AudioKeeper(); long t = 0;
+    AudioDevice[] D(string cur, bool target = true) => [.. new[] { new AudioDevice("mon", "モニター", true, cur == "mon"), new AudioDevice("pad", "スピーカー (Wireless Controller)", true, cur == "pad"), new AudioDevice("usb", "USB", true, cur == "usb") }.Where(d => target || d.Id != "mon")];
+    KeeperAction S(string cur, int sec, bool target = true) { var a = KeeperAction.None; for (int i = 0; i < sec; i++) { t += 1000; var x = k.Step(t, D(cur, target), p).action; if (x != KeeperAction.None) a = x; } return a; }
+    p.Audio.PreferredOutputDeviceMatch = "モニター"; Eq(KeeperAction.None, S("pad", 20)); // 初期設定はオフ
+    p.Audio.AutoReturnOutput = true; Eq(KeeperAction.None, S("mon", 3)); Eq(KeeperAction.None, S("pad", 5)); Eq(KeeperAction.Return, S("pad", 1)); S("mon", 2);
+    Eq(KeeperAction.Return, S("pad", 6)); S("mon", 1); Eq(KeeperAction.GiveUp, S("pad", 6)); Eq(KeeperAction.None, S("pad", 100)); True(k.Stopped);
+    S("mon", 1); True(!k.Stopped, "手で戻せば再開"); Eq(KeeperAction.Return, S("usb", 6)); S("mon", 70);
+    Eq(KeeperAction.None, S("pad", 30, false)); Eq(KeeperAction.Return, S("pad", 6)); // 戻す先が抜けている間は待ち、つながったら戻す
+    p.Audio.PreferredOutputDeviceMatch = "Wireless"; True(AudioKeeper.FindTarget(D("mon"), p) is null, "コントローラーは戻す先にしない");
+    var w = p.WithAudio(new(false, "USB")); True(!w.Audio.AutoReturnOutput); Eq("USB", w.Audio.PreferredOutputDeviceMatch); True(p.Audio.AutoReturnOutput, "元は変えない");
+});
+Test("確認済みは、再発・悪化・新しい発生で外れる", () =>
+{
+    CheckResult R(Level l, long at = 0, string c = "オーディオ") => new(c, "出力", l, "v", EventAt: at);
+    var b = new AckBook(); b.Add(R(Level.Ok), 1000); True(!b.Any, "正常は対象外");
+    b.Add(R(Level.Warn, 900), 1000); b.Update([R(Level.Warn, 900)], 2000); True(b.Has(R(Level.Warn)), "続いている間は確認済みのまま"); True(!b.Has(R(Level.Ok)));
+    b.Update([R(Level.Warn, 1500)], 3000); True(!b.Any, "確認後の新しい発生");
+    b.Add(R(Level.Warn), 1000); b.Update([R(Level.Bad)], 2000); True(!b.Any, "悪化");
+    b.Add(R(Level.Bad), 1000); b.Update([R(Level.Ok)], 2000); b.Update([R(Level.Bad)], 3000); True(!b.Any, "直ってから再発");
+    b.Add(R(Level.Warn, 0, "GPU"), 1000); b.Update([R(Level.Ok, 0, "GPU")], 5000); True(b.Any, "境目の行き来では外さない"); b.Update([], 62_000); True(!b.Any);
+});
+Test("省電力だけの修復と、適用後に戻ったかの判定", () =>
+{
+    Eq(Fix.PowerSaving, Diagnosis.Evaluate(Good() with { Power = sw with { UsbSuspendOff = false } }, profile).Single(r => r.Item == "USB・PCIe 省電力").FixId);
+    var d = Temp(); var a = new SettingsApplier(d, Temp()); var p = new Profile(); var hi = sw with { PlanId = PowerProvider.HighPerformance, AvailablePlans = [PowerProvider.Balanced, PowerProvider.HighPerformance] };
+    Json.Save(Path.Combine(d, "undo.json"), new UndoRecord { Profile = p.ProfileName, PowerValues = [new(hi.PlanId, PowerProvider.UsbGroup, PowerProvider.UsbSuspend, 1, 1)] });
+    True(!a.IsReverted(p, hi), "プランを変えていなければ、指定と違っても戻ったとは言わない"); True(a.IsReverted(p, hi with { UsbSuspendOff = false })); True(!a.IsReverted(p, hi with { PcieAspmOff = false }));
+});
+Test("元に戻す記録は、別のフォルダから起動しても、本体が復元されても使える", () =>
+{
+    var local = Temp(); var oldDir = Temp(); var newDir = Temp(); var u = new UndoRecord { Profile = "x", GameModeChanged = false };
+    Json.Save(Path.Combine(local, "undo.json"), u); Json.Save(Path.Combine(oldDir, "undo.json"), u);
+    True(new SettingsApplier(newDir, local).HasUndo, "新しい版のフォルダから"); new SettingsApplier(newDir, local).Undo(); True(!new SettingsApplier(newDir, local).HasUndo, "戻したら消える");
+    True(new SettingsApplier(oldDir, Temp()).HasUndo, "本体側が消えても保存先から");
+    var missingDir = Path.Combine(Temp(), "unplugged-usb");
+    var local2 = Temp(); Json.Save(Path.Combine(local2, "undo.json"), u);
+    new SettingsApplier(missingDir, local2).Undo(); True(!new SettingsApplier(missingDir, local2).HasUndo, "USB 抜き中でも落ちずに本体側を消せる");
+});
+Test("エラーの記録は同じものを1回だけ書き、後片付けで消える", () =>
+{
+    var d = Temp(); Exception Make() { try { throw new InvalidOperationException("試験"); } catch (Exception e) { return e; } }
+    string? first = null; for (int i = 0; i < 3; i++) first ??= CrashLog.Write(d, "計測", Make());
+    True(first is not null && File.ReadAllText(first).Contains("試験")); Eq(1, Directory.GetFiles(d).Length); True(Cleanup.OwnFiles(d).Contains(first!));
+});
+Test("別のユーザーで昇格しているときは、ゲームモードを判定しない", () => { Eq(Level.Warn, L(Good() with { GameMode = false }, "設定・記録", "ゲームモード")); Eq(Level.Info, L(Good() with { GameMode = false, SameUser = false }, "設定・記録", "ゲームモード")); });
+Test("ホットキーの読み取り", () => { True(Hotkey.TryParse("Ctrl+Shift+L", out uint m, out uint k)); Eq(6u, m); Eq(76u, k); True(!Hotkey.TryParse("L", out _, out _)); True(!Hotkey.TryParse("Ctrl+F12", out _, out _)); });
+Test("同梱プロファイルが読める", () =>
+{
+    var dir = AppContext.BaseDirectory; while (dir is not null && !File.Exists(Path.Combine(dir, "SPEC.md"))) dir = Path.GetDirectoryName(dir);
+    var err = new List<string>(); var l = Profile.LoadAll(Path.Combine(dir!, "profiles"), err); Eq(0, err.Count); Eq("SF6 オフライン大会 標準", l[0].ProfileName); Eq(NetworkMode.Passive, l[0].Network.Mode); Eq(NetworkMode.Active, l[1].Network.Mode); Eq("", l[1].Network.ExternalPingTarget); Eq(PowerPlan.Balanced, l[0].Power.TargetPlan);
+});
+
+// 記録済みのログで、イベントの行数がどう変わるかを見る: --replay session-*.jsonl
+if (args is ["--replay", var logFile])
+{
+    foreach (bool useCpu in new[] { false, true })
+    {
+        var f = new SpikeFolder(33.3); var rows = new List<SpikeFolder.Output>(); int before = 0;
+        foreach (var line in File.ReadLines(logFile))
+        {
+            if (line.Contains("\"kind\":\"FrameSpike\"")) before++;
+            if (!line.StartsWith("{\"t\":\"s\"")) continue;
+            var e = System.Text.Json.JsonDocument.Parse(line).RootElement;
+            float V(string n) => e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetSingle() : float.NaN;
+            if (float.IsNaN(V("fps"))) { rows.AddRange(f.Finish()); continue; }
+            // 古い記録にはゲーム単体の CPU がないため、PC 全体の値で代用する
+            bool load = SpikeFolder.LooksLoading(e.TryGetProperty("gcpu", out _) ? V("gcpu") : useCpu ? V("cpu") : 0, V("grd"), V("gpu"));
+            long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("ft") > 20 ? [(at - 500, V("ft"))] : []));
+        }
+        rows.AddRange(f.Finish()); Console.WriteLine($"代用={useCpu}: {before}行 → {rows.Count}行（うち参考 {rows.Count(r => r.Level == Level.Info)}）");
+        foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}");
+    }
+}
+
+// 実機の API を確かめる。今と同じ値を書き戻すだけなので、設定は変わらない。
+if (args.Contains("--system"))
+{
+    Test("電源設定の読み書き（同じ値）", () =>
+    {
+        var plan = PowerProvider.GetActivePlan();
+        foreach (var (g, s) in new[] { (PowerProvider.UsbGroup, PowerProvider.UsbSuspend), (PowerProvider.PcieGroup, PowerProvider.PcieAspm) })
+        {
+            uint ac = PowerProvider.ReadAc(plan, g, s)!.Value, dc = PowerProvider.ReadDc(plan, g, s)!.Value;
+            True(PowerProvider.Write(plan, g, s, ac, dc), "書き込み失敗"); Eq(ac, PowerProvider.ReadAc(plan, g, s)!.Value); Eq(dc, PowerProvider.ReadDc(plan, g, s)!.Value);
+        }
+        var mode = PowerProvider.ReadUserMode(true); Console.WriteLine($"  電源モード {mode}");
+        True(PowerProvider.SetActivePlan(plan), "プラン適用失敗"); Eq(plan, PowerProvider.GetActivePlan()); Eq(mode, PowerProvider.ReadUserMode(true));
+    });
+    Test("音声出力の切替 API（同じデバイス）", () =>
+    {
+        using var a = new AudioProvider(); var o = a.Read().First(d => d.IsOutput && d.IsDefault);
+        True(AudioProvider.SetDefault(o.Id, 1), "切替失敗"); Eq(o.Id, a.Read().First(d => d.IsOutput && d.IsDefault).Id);
+    });
+    Test("Wi-Fi の電波強度", () => { using var w = new WifiProvider(); Console.WriteLine($"  Wi-Fi {w.ReadDbm()} dBm"); });
+    Test("ログオン中のユーザーの照合", () => True(SettingsApplier.IsConsoleUser()));
+}
+
+foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "LagTechTest-*")) try { Directory.Delete(d, true); } catch (IOException) { }
+Console.WriteLine($"成功 {passed} / 失敗 {failed}");
+return failed == 0 ? 0 : 1;
