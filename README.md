@@ -6,6 +6,7 @@
 
 - 紹介ページ: https://takeokk.github.io/Lag-Tech/
 - ダウンロード: https://github.com/takeokk/Lag-Tech/releases
+- 感想・連絡先: X [@kokkenn](https://x.com/kokkenn)
 
 ![健康診断の画面（見本）](docs/img/ok.png)
 
@@ -42,3 +43,6 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - **変えた設定は戻せるようにする**
 
 不具合の報告、提案、Pull Request を歓迎します。
+
+## ライセンス
+[MIT License](LICENSE)　Copyright (c) 2026 kokken
