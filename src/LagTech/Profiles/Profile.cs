@@ -1,4 +1,3 @@
-using System.Text.Json;
 using LagTech.Core;
 
 namespace LagTech.Profiles;
@@ -6,22 +5,24 @@ namespace LagTech.Profiles;
 public enum PowerPlan { KeepCurrent, Balanced, HighPerformance, UltimatePerformance }
 public enum NetworkMode { Off, Passive, Active }
 
+/// <summary>
+/// 判定の基準と、一括適用する設定。初期値が全台共通の「基本ゲーミング設定」で、
+/// 利用者が選ぶ fps の基準・ネットワーク監視・電源プランだけを AppSettings から重ねる。
+/// </summary>
 public sealed class Profile
 {
-    public int SchemaVersion { get; set; } = 1;
-    public string ProfileName { get; set; } = "標準";
+    public const string Name = "基本ゲーミング設定";
     public List<string> GameProcesses { get; set; } = ["StreetFighter6"];
     public PowerSection Power { get; set; } = new();
     public AudioSection Audio { get; set; } = new();
     public DisplaySection Display { get; set; } = new();
     public WindowsSection Windows { get; set; } = new();
     public NetworkSection Network { get; set; } = new();
-    public UiSection Ui { get; set; } = new();
     public ThresholdSection PerformanceThresholds { get; set; } = new();
 
     public sealed class PowerSection
     {
-        public PowerPlan TargetPlan { get; set; } = PowerPlan.Balanced;
+        public PowerPlan TargetPlan { get; set; } = PowerPlan.HighPerformance;
         public bool WarnOnPowerSaver { get; set; } = true;
         public bool DisableUsbSelectiveSuspend { get; set; } = true;
         public bool DisablePcieLinkStatePowerManagement { get; set; } = true;
@@ -59,20 +60,17 @@ public sealed class Profile
         public double PacketLossWarnPercent { get; set; } = 1;
         public double ReceiveGapWarnMs { get; set; } = 100;
     }
-    public sealed class UiSection
-    {
-        public string ShowHotkey { get; set; } = "Ctrl+Shift+L";
-        public string MarkerHotkey { get; set; } = "Ctrl+Shift+M";
-    }
     public sealed class ThresholdSection
     {
+        /// <summary>不足とみなす fps。0 ならメインモニターのリフレッシュレート</summary>
+        public double TargetFps { get; set; }
         public double FrameTimeWarnMs { get; set; } = 25;
         public double FrameTimeCritMs { get; set; } = 33.3;
         public double CpuSpikeWarnPercent { get; set; } = 85;
         public double GpuTempWarnC { get; set; } = 85;
     }
 
-    /// <summary>このPCだけの音声の指定を重ねた写しを作る。元のプロファイルは変えない。</summary>
+    /// <summary>このPCだけの音声の指定を重ねた写しを作る。元は変えない。</summary>
     public Profile WithAudio(AudioReturnSetting? o)
     {
         if (o is null) return this;
@@ -85,20 +83,8 @@ public sealed class Profile
         return c;
     }
 
-    /// <summary>profiles/*.json を読む。壊れたファイルは errors に入れて続行する。</summary>
-    public static List<Profile> LoadAll(string dir, List<string> errors)
-    {
-        var list = new List<Profile>();
-        if (Directory.Exists(dir))
-            foreach (var f in Directory.GetFiles(dir, "*.json").Order())
-                try
-                {
-                    var p = JsonSerializer.Deserialize<Profile>(File.ReadAllText(f), Json.Pretty);
-                    if (p is null || p.SchemaVersion != 1) errors.Add($"{Path.GetFileName(f)}: 対応していない形式です");
-                    else list.Add(p);
-                }
-                catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { errors.Add($"{Path.GetFileName(f)}: {e.Message}"); }
-        if (list.Count == 0) list.Add(new Profile { ProfileName = "SF6 オフライン大会 標準（内蔵）" });
-        return list;
-    }
+    /// <summary>一覧や記録に出す、選択中の内容。</summary>
+    public string Summary => $"fps の基準: {(PerformanceThresholds.TargetFps > 0 ? $"{PerformanceThresholds.TargetFps:0}fps" : "モニターに合わせる")} / ネットワーク監視: {ModeText(Network.Mode)}";
+    public static string ModeText(NetworkMode m) => m switch { NetworkMode.Active => "アクティブ監視（ping あり）", NetworkMode.Passive => "パッシブ監視（ping なし）", _ => "監視しない" };
+    public static string PlanText(PowerPlan p) => p switch { PowerPlan.HighPerformance => "高パフォーマンス", PowerPlan.Balanced => "バランス", PowerPlan.UltimatePerformance => "究極のパフォーマンス", _ => "変更しない" };
 }

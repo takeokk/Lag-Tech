@@ -7,6 +7,9 @@ namespace LagTech.Providers;
 public sealed record PowerInfo(bool OnAc, bool HasBattery, bool Discharging, int BatteryPercent, int RateMw,
     Guid PlanId, string PlanName, string ModeName, bool? UsbSuspendOff, bool? PcieAspmOff, IReadOnlyList<Guid> AvailablePlans);
 
+/// <summary>1つの電源プランの中の、省電力とスリープの設定（電源接続中の値）。読めなければ null。</summary>
+public sealed record PlanState(bool? UsbSuspendOff, bool? PcieAspmOff, bool? StaysAwake);
+
 public static unsafe partial class PowerProvider
 {
     public static readonly Guid Balanced = new("381b4222-f694-41f0-9685-ff5bb260df2e");
@@ -17,6 +20,22 @@ public static unsafe partial class PowerProvider
     public static readonly Guid UsbSuspend = new("48e6b7a6-50f5-4782-a5d4-53bb8f07e226");
     public static readonly Guid PcieGroup = new("501a4d13-42af-4429-9fd1-a8218c268e20");
     public static readonly Guid PcieAspm = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
+
+    /// <summary>電源モード「最適なパフォーマンス」</summary>
+    public static readonly Guid BestPerformanceMode = new("ded574b5-45a0-4f42-8737-46345c09c238");
+    private static readonly Guid EfficiencyMode = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
+
+    /// <summary>画面オフ・スリープ・休止・ディスク停止までの秒数。0 は「なし」</summary>
+    public static readonly (Guid group, Guid setting)[] IdleTimers =
+    [
+        (new("7516b95f-f776-4464-8c53-06167f40cc99"), new("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e")),
+        (new("238c9fa8-0aad-41ed-83f4-97be242c8f20"), new("29f6c1db-86da-48c5-9fdb-f2b67b1f44da")),
+        (new("238c9fa8-0aad-41ed-83f4-97be242c8f20"), new("9d7815a6-7ee4-497e-8888-515a05f02364")),
+        (new("0012ee47-9041-4b5d-9b77-535fba8b1442"), new("6738e2c4-e8a5-4a42-b16a-e040e769756e")),
+    ];
+
+    /// <summary>指定を満たすプランか。「究極のパフォーマンス」は「高パフォーマンス」の指定を満たす。</summary>
+    public static bool Meets(Guid current, Guid target) => current == target || (target == HighPerformance && current == Ultimate);
 
     public static Guid? PlanGuid(PowerPlan p) => p switch
     {
@@ -43,8 +62,14 @@ public static unsafe partial class PowerProvider
     {
         var b = ReadBattery();
         var plan = GetActivePlan();
-        return new(b.onAc, b.hasBattery, b.discharging, b.percent, b.rateMw, plan, PlanName(plan), ReadMode(),
-            ReadAc(plan, UsbGroup, UsbSuspend) is { } u ? u == 0 : null, ReadAc(plan, PcieGroup, PcieAspm) is { } p ? p == 0 : null, ListPlans());
+        var saving = ReadPlan(plan);
+        return new(b.onAc, b.hasBattery, b.discharging, b.percent, b.rateMw, plan, PlanName(plan), ReadMode(), saving.UsbSuspendOff, saving.PcieAspmOff, ListPlans());
+    }
+
+    public static PlanState ReadPlan(Guid plan)
+    {
+        var idle = IdleTimers.Select(t => ReadAc(plan, t.group, t.setting)).OfType<uint>().ToList(); // 休止のないPCでは一部が読めない
+        return new(ReadAc(plan, UsbGroup, UsbSuspend) is { } u ? u == 0 : null, ReadAc(plan, PcieGroup, PcieAspm) is { } p ? p == 0 : null, idle.Count > 0 ? idle.All(v => v == 0) : null);
     }
 
     public static Guid GetActivePlan()
@@ -71,11 +96,20 @@ public static unsafe partial class PowerProvider
         return ok;
     }
 
-    private static void TrySetUserMode(bool ac, Guid mode)
+    private static bool TrySetUserMode(bool ac, Guid mode)
     {
-        try { _ = ac ? PowerSetUserConfiguredACPowerMode(mode) : PowerSetUserConfiguredDCPowerMode(mode); }
-        catch (EntryPointNotFoundException) { }
+        try { return (ac ? PowerSetUserConfiguredACPowerMode(mode) : PowerSetUserConfiguredDCPowerMode(mode)) == 0; }
+        catch (EntryPointNotFoundException) { return false; }
     }
+
+    /// <summary>電源接続中の電源モードを変える。</summary>
+    public static bool SetAcMode(Guid mode)
+    {
+        if (ReadUserMode(true) == mode) return true;
+        return TrySetUserMode(true, mode) && ReadUserMode(true) == mode;
+    }
+
+    public static string ModeName(Guid mode) => mode == BestPerformanceMode ? "最適なパフォーマンス" : mode == EfficiencyMode ? "トップクラスの電力効率" : "標準";
 
     /// <summary>利用者が選んだ電源モード。対応していない Windows では null。</summary>
     public static Guid? ReadUserMode(bool ac)
@@ -115,12 +149,7 @@ public static unsafe partial class PowerProvider
     private static string ReadMode()
     {
         using var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes");
-        return (k?.GetValue("ActiveOverlayAcPowerScheme") as string)?.ToLowerInvariant() switch
-        {
-            "ded574b5-45a0-4f42-8737-46345c09c238" => "最適なパフォーマンス",
-            "961cc777-2547-4f9d-8174-7d86181b8a7a" => "トップクラスの電力効率",
-            _ => "標準",
-        };
+        return ModeName(Guid.TryParse(k?.GetValue("ActiveOverlayAcPowerScheme") as string, out var g) ? g : Guid.Empty);
     }
 
     [StructLayout(LayoutKind.Sequential)]

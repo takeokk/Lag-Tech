@@ -2,7 +2,7 @@
 
 ゲーミングイベント用PCリアルタイムモニタリングツール
 
-ラグや遅延の原因を随時監視し、トラブル解決を手伝う Windows 用ツールです。インストールは要りません。
+ラグや遅延の原因を随時監視し、トラブル解決を手伝う Windows 用ツールです。インストールは要りません。電源、通知、録画、Windows Update などの設定を、一括でゲーミング向けに変えて、元に戻す機能もあります。
 
 - 紹介ページ: https://takeokk.github.io/Lag-Tech/
 - ダウンロード: https://github.com/takeokk/Lag-Tech/releases
@@ -34,12 +34,12 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `src/LagTech/Providers` | Windows や GPU からの値の取得 |
 | `src/LagTech/Actions` | 設定の適用と復元、後片付け |
 | `src/LagTech/UI` | 画面 |
-| `profiles` | 判定の基準（JSON） |
+| `src/LagTech/Profiles` | 判定の基準と「基本ゲーミング設定」 |
 | `docs` | 紹介ページ |
 
 仕様と設計の理由は [SPEC.md](SPEC.md) にあります。特に次の3つは守ってください。
 - **ゲームの邪魔をしない**: ドライバーの導入、ゲームへの割り込み、重い定期処理をしない
-- **外部に送らない**: 通信は、利用者が有効にした ping だけ
+- **外部に送らない**: 通信は、画面右上の「ネットワーク監視」で止められる ping だけ
 - **変えた設定は戻せるようにする**
 
 不具合の報告、提案、Pull Request を歓迎します。

@@ -18,8 +18,7 @@ $jobs | Remove-Job
 & artifacts/test/bin/LagTech.Tests/debug_win-x64/LagTech.Tests.exe
 if ($LASTEXITCODE) { throw 'テストに失敗しました。dist/ は配布しないでください' }
 foreach ($d in "$out/single", "$out/folder") {
-    New-Item -ItemType Directory -Force "$d/profiles" | Out-Null
-    Copy-Item profiles/*.json "$d/profiles"; Copy-Item -LiteralPath '使い方.txt', 'テスター向け.txt' $d
+    Copy-Item -LiteralPath '使い方.txt', 'テスター向け.txt' $d
     # フォルダ形式の LagTech.exe は起動役だけで、中身は LagTech.dll にある
     $h = Get-ChildItem $d -File | Where-Object { $_.Name -in 'LagTech.exe', 'LagTech.dll' } | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" }
     $h | Out-File "$d/SHA256.txt" -Encoding ascii
@@ -30,6 +29,6 @@ foreach ($d in "$out/single", "$out/folder") {
 $stage = "artifacts/zip/Lag-Tech-$version"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($f in 'LagTech.exe', 'SHA256.txt', '使い方.txt', 'テスター向け.txt', 'profiles') { Copy-Item -LiteralPath "$out/single/$f" $stage -Recurse }
+foreach ($f in 'LagTech.exe', 'SHA256.txt', '使い方.txt', 'テスター向け.txt') { Copy-Item -LiteralPath "$out/single/$f" $stage -Recurse }
 Compress-Archive -Path $stage -DestinationPath "$out/Lag-Tech-$version.zip" -Force
 "{0}: {1:N0} MB" -f "$out/Lag-Tech-$version.zip", ((Get-Item "$out/Lag-Tech-$version.zip").Length / 1MB)

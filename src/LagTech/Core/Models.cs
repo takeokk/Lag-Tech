@@ -4,7 +4,7 @@ public enum Level { Ok, Info, Warn, Bad }
 
 public enum EventKind
 {
-    FrameSpike, Marker, GpuThrottle, Power, ProcessSpike, CpuThrottle, Audio, Controller, Network, Clock, Settings, Storage, Receive,
+    FrameSpike, Marker, GpuThrottle, Power, ProcessSpike, CpuThrottle, Audio, Controller, Network, Clock, Settings, Storage, Receive, HighLoad,
 }
 
 /// <summary>1秒ごとの計測値。取得できない項目は NaN。</summary>

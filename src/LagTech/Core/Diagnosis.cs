@@ -8,7 +8,7 @@ public static class Fix
     public const string PowerPlan = "power", PowerSaving = "powersaving", Audio = "audio", GameMode = "gamemode", DisplaySettings = "display", All = "all";
 }
 
-/// <summary>状態とプロファイルから健康診断の結果を作る。副作用を持たない。</summary>
+/// <summary>状態と基準から健康診断の結果を作る。副作用を持たない。</summary>
 public static class Diagnosis
 {
     public static List<CheckResult> Evaluate(SystemState s, Profile p)
@@ -26,6 +26,28 @@ public static class Diagnosis
     /// <summary>GPU の電力ブレーキのイベント文。電源側の判定でも、これで探す。</summary>
     public const string PowerBrakeText = "GPU の電力ブレーキが作動";
 
+    /// <summary>不足とみなす fps。基準がモニターで、画面を読めないときは 0。</summary>
+    public static double TargetFps(Profile p, IReadOnlyList<DisplayInfo> displays) =>
+        p.PerformanceThresholds.TargetFps > 0 ? p.PerformanceThresholds.TargetFps : Math.Round(displays.FirstOrDefault(d => d.Primary)?.Hz ?? 0);
+
+    public static string HighLoadText(SystemState s, HighLoad which) => which == HighLoad.Gpu
+        ? $"GPU の高負荷状態が続いています。（{s.Now.GpuUtil:0}%）" : $"CPU の高負荷状態が続いています。（{s.Now.Cpu:0}%）";
+    public static string FpsText(SystemState s) => $"{s.Now.Fps:0}fps（基準 {s.TargetFps:0}fps）";
+
+    /// <summary>健康診断の上側に、分類名と並べて出す短い値。なければ空。</summary>
+    public static string Headline(SystemState s, string category)
+    {
+        switch (category)
+        {
+            case "CPU": return float.IsNaN(s.Now.Cpu) ? "" : $"{s.Now.Cpu:0}%";
+            case "GPU": return float.IsNaN(s.Now.GpuUtil) ? "" : $"{s.Now.GpuUtil:0}%";
+            case "映像出力" when s.Displays.FirstOrDefault(d => d.Primary) is { } d:
+                string size = (d.Width, d.Height) switch { (1920, 1080) => "フルHD", (2560, 1440) => "2K", (3840, 2160) => "4K", _ => $"{d.Width}×{d.Height}" };
+                return $"{size} - {Math.Round(d.Hz)}fps";
+            default: return "";
+        }
+    }
+
     private static void Power(SystemState s, Profile p, List<CheckResult> r)
     {
         const string C = "電源・給電";
@@ -40,9 +62,9 @@ public static class Diagnosis
 
         var target = PowerProvider.PlanGuid(p.Power.TargetPlan);
         string plan = $"{w.PlanName} / 電源モード: {w.ModeName}";
-        if (target is { } t && w.PlanId != t)
+        if (target is { } t && !PowerProvider.Meets(w.PlanId, t))
             r.Add(w.AvailablePlans.Contains(t)
-                ? new(C, "電源プラン", Level.Warn, plan, $"プロファイルの指定は「{PowerProvider.PlanName(t)}」です", Fix.PowerPlan)
+                ? new(C, "電源プラン", Level.Warn, plan, $"{Profile.Name}は「{PowerProvider.PlanName(t)}」です", Fix.PowerPlan)
                 : new(C, "電源プラン", Level.Info, plan, $"このPCには「{PowerProvider.PlanName(t)}」がありません"));
         else if (w.PlanId == PowerProvider.PowerSaver && p.Power.WarnOnPowerSaver) r.Add(new(C, "電源プラン", Level.Warn, plan, "省電力プランです。バランス等に変更してください"));
         else r.Add(new(C, "電源プラン", Level.Ok, plan));
@@ -66,6 +88,9 @@ public static class Diagnosis
         else if (LastBad(s, EventKind.GpuThrottle) is { } e) r.Add(new(C, "電力・制限", e.Level, $"{e.LocalTime:HH:mm:ss} {e.Message}", "直近5分に発生しました", EventAt: e.UnixMs));
         else r.Add(new(C, "電力", Level.Ok, float.IsNaN(n.GpuPower) ? "制限なし" : $"制限なし（{n.GpuPower:0}W）"));
 
+        if ((s.HighLoad & HighLoad.Gpu) != 0) r.Add(new(C, "負荷", Level.Warn, HighLoadText(s, HighLoad.Gpu), FpsText(s) + "。画質か解像度を下げてください"));
+        else if (!float.IsNaN(n.GpuUtil)) r.Add(new(C, "負荷", Level.Ok, $"{n.GpuUtil:0}%"));
+
         string temp = float.IsNaN(n.GpuTemp) ? "不明" : $"{n.GpuTemp:0}℃";
         if ((n.GpuReasons & GpuReason.HwThermal) != 0) r.Add(new(C, "温度", Level.Bad, $"{temp} 過熱でクロック低下中", "吸排気とファンの回転を確認してください"));
         else if ((n.GpuReasons & GpuReason.SwThermal) != 0 || n.GpuTemp >= p.PerformanceThresholds.GpuTempWarnC) r.Add(new(C, "温度", Level.Warn, temp, "吸排気をふさいでいないか確認してください"));
@@ -76,7 +101,8 @@ public static class Diagnosis
     {
         const string C = "CPU"; var n = s.Now;
         string v = float.IsNaN(n.Cpu) ? "計測中" : $"{n.Cpu:0}%（最大コア {n.CpuMaxCore:0}%）";
-        r.Add(n.Cpu >= p.PerformanceThresholds.CpuSpikeWarnPercent ? new(C, "負荷", Level.Warn, v, "裏で重い処理が動いていないか確認してください") : new(C, "負荷", Level.Ok, v));
+        if ((s.HighLoad & HighLoad.Cpu) != 0) r.Add(new(C, "負荷", Level.Warn, HighLoadText(s, HighLoad.Cpu), FpsText(s) + "。裏のアプリを閉じても変わらなければ、PC の性能不足の可能性があります"));
+        else r.Add(n.Cpu >= p.PerformanceThresholds.CpuSpikeWarnPercent ? new(C, "負荷", Level.Warn, v, "裏で重い処理が動いていないか確認してください") : new(C, "負荷", Level.Ok, v));
         if (LastBad(s, EventKind.CpuThrottle) is { } e) r.Add(new(C, "クロック", e.Level, e.Message, "CPU の冷却、または電源側からの制限（PROCHOT）が疑われます", EventAt: e.UnixMs));
         else r.Add(new(C, "クロック", Level.Ok, float.IsNaN(n.CpuPerf) ? "取得できません" : $"定格比 {n.CpuPerf:0}%"));
         if (n.Dpc >= 10) r.Add(new(C, "割り込み", Level.Warn, $"{n.Dpc:0.0}%", "ドライバーや USB 機器が CPU を占有しています"));
@@ -120,7 +146,7 @@ public static class Diagnosis
             if (d is null) { r.Add(new(C, item, output ? Level.Warn : Level.Info, "既定のデバイスがありません", output ? "ヘッドセットや HDMI の接続を確認してください" : "")); continue; }
             string want = p.Audio.PreferredOutputDeviceMatch;
             if (p.Audio.BlockControllerAudioAsDefault && IsControllerAudio(d.Name, p)) r.Add(new(C, item, Level.Bad, d.Name, "コントローラー側に切り替わっています", Fix.Audio));
-            else if (output && want.Length > 0 && !d.Name.Contains(want, StringComparison.OrdinalIgnoreCase)) r.Add(new(C, item, Level.Warn, d.Name, $"プロファイルの指定は「{want}」です", Fix.Audio));
+            else if (output && want.Length > 0 && !d.Name.Contains(want, StringComparison.OrdinalIgnoreCase)) r.Add(new(C, item, Level.Warn, d.Name, $"選んだ機器は「{want}」です", Fix.Audio));
             else r.Add(new(C, item, Level.Ok, d.Name));
         }
         if (s.AudioReturn is { } st) r.Add(new(C, "自動復帰", s.AudioReturnProblem ? Level.Warn : Level.Ok, st, s.AudioReturnProblem ? "設定タブで戻す先を確認してください。出力先を戻すと再開します" : ""));
@@ -150,7 +176,8 @@ public static class Diagnosis
         if (s.GameName is null) { r.Add(new(C, "計測", Level.Info, "ゲーム待ち", "ゲームを起動すると自動で計測します")); return; }
         var spikes = s.Recent.Where(e => e.Kind == EventKind.FrameSpike && e.Level >= Level.Warn).ToList(); // 読み込み中のもの（参考）は数えない
         string state = s.Now.Loading ? " / 読み込み・準備中" : "";
-        r.Add(new(C, s.GameName, spikes.Select(e => e.Level).DefaultIfEmpty(Level.Ok).Max(), $"{s.Now.Fps:0}fps / 最大 {s.Now.FrameMaxMs:0.0}ms / 直近5分のカクつき {(spikes.Count > 0 ? "あり" : "なし")}{state}", spikes.Count > 0 ? "イベント一覧で同じ時刻の原因を確認してください" : "", EventAt: spikes.Count > 0 ? spikes.Max(e => e.UnixMs) : 0));
+        r.Add(new(C, s.GameName, spikes.Select(e => e.Level).DefaultIfEmpty(Level.Ok).Max(), $"{s.Now.Fps:0}fps / 最大 {s.Now.FrameMaxMs:0.0}ms / 直近5分のカクつき {(spikes.Count > 0 ? "あり" : "なし")}{state}", spikes.Count > 0 ? "イベント一覧で同じ時刻の原因を確認してください"
+            : s.LowFps && s.HighLoad == HighLoad.None ? $"基準（{s.TargetFps:0}fps）より低めです。意図した上限でなければ、ゲームの fps 上限と垂直同期を確認してください" : "", EventAt: spikes.Count > 0 ? spikes.Max(e => e.UnixMs) : 0));
     }
 
     private static void Network(SystemState s, Profile p, List<CheckResult> r)

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>Lag-Tech｜ゲーミングイベント用PCリアルタイムモニタリングツール</title>
-<meta name="description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！">
+<meta name="description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！Windowsの設定を一括でゲーミング仕様に変更する機能も搭載。">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Lag-Tech｜ゲーミングイベント用PCリアルタイムモニタリングツール">
-<meta property="og:description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！">
+<meta property="og:description" content="ラグや遅延の原因を随時監視！ゲームに影響を及ぼさずにトラブル解決をサポート！Windowsの設定を一括でゲーミング仕様に変更する機能も搭載。">
 <meta property="og:url" content="https://takeokk.github.io/Lag-Tech/">
 <meta property="og:image" content="https://takeokk.github.io/Lag-Tech/img/ogp.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -39,11 +39,12 @@ kbd{font:inherit;font-weight:700;white-space:nowrap}
 dl{display:grid;grid-template-columns:5em minmax(0,1fr);gap:6px 12px;margin-block:20px 0}
 dt{font-weight:700}dd{margin:0}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px clamp(28px,5vw,72px)}
+.apply{align-items:start}.apply h3{margin-top:24px}.apply h3:first-child{margin-top:28px}.apply p{margin-top:4px}
 ul,ol{margin:18px 0 0;padding-left:1.4em}li{margin-top:10px}
 section+section{border-top:1px solid var(--line)}
 .ask{background:var(--warm)}
 footer{color:var(--sub);font-size:14px;padding-block:28px}
-@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.shot img{width:auto;max-width:none;height:auto}.shot img{width:780px}.shot .fit{width:620px}}
+@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.shot img{width:auto;max-width:none;height:auto}.shot img{width:780px}.shot .fit{width:620px}.apply .shot img{width:100%}}
 @media print{@page{size:A4;margin:12mm 0}:root{color-scheme:light}body{font-size:11pt;line-height:1.65}header,.ask{print-color-adjust:exact;-webkit-print-color-adjust:exact}section,header,footer{padding-inline:14mm}section{padding-block:8mm;break-inside:avoid}header .shot{margin-bottom:-60px}header{padding-top:10mm}.first{padding-top:calc(60px + 8mm)}h1{font-size:44pt}h1 span{font-size:15pt}h2{font-size:18pt}h3{font-size:12.5pt}figure,.shot,li,dl{break-inside:avoid}h2,h3{break-after:avoid}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.shot img,.shot .fit{width:100%}.keep{break-inside:avoid}}
 </style>
 </head>
@@ -51,7 +52,7 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <header>
 <h1><span>ゲーミングイベント用PC<wbr>リアルタイムモニタリングツール</span>Lag-Tech</h1>
 <p>ラグや遅延の原因を随時監視！<wbr>ゲームに影響を及ぼさずにトラブル解決をサポート！</p>
-<p class="get"><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.5.0/Lag-Tech-0.5.0.zip">試験版 0.5.0 をダウンロード</a> <small>Windows 64ビット用・zip 42MB</small></p>
+<p class="get"><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.5/Lag-Tech-0.6.5.zip">試験版 0.6.5 をダウンロード</a> <small>Windows 64ビット用・zip 42MB</small></p>
 <div class="shot"><img src="img/ok.png" width="1890" height="1131" alt="健康診断の画面。上の緑の帯に「正常」、その下に電源、GPU、CPU、映像出力、オーディオ、コントローラーなどの状態が並んでいる"></div>
 </header>
 
@@ -60,6 +61,26 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <p>電源、映像、音、コントローラーなどの状態を見張り続けます。問題が見つかると、上の帯の色と文字が変わり、内容と対処が一覧の先頭に出ます。</p>
 <figure><div class="shot"><img src="img/found.png" width="1870" height="134" loading="lazy" alt="一覧の先頭に、音の出力がコントローラーに切り替わっているという「異常」と、144Hz対応のモニターが60Hzで動いているという「注意」が出ている"></div>
 <figcaption>音がコントローラーに移り、144Hz のモニターが 60Hz で動いていた例。「▶修復」の行は、ダブルクリックでその場で直すか、Windows の設定画面を開きます。</figcaption></figure>
+</section>
+
+<section>
+<h2>Windowsの設定を一括で<wbr>ゲーミング仕様に変更！</h2>
+<p>電源、通知、録画など、ゲームの妨げになりやすい Windows の設定を、1つの画面でまとめて変えられます。今の設定を調べ、変更が必要な項目だけに最初からチェックを入れます。変えたくない項目は、チェックを外せます。</p>
+<div class="two apply">
+<figure><div class="shot"><img src="img/apply.png" width="1125" height="976" loading="lazy" alt="基本ゲーミング設定の一括適用の画面。電源プラン、USBの省電力、通知のポップアップ、Windows Updateなど13項目が、チェックボックスと今の状態つきで並んでいる"></div>
+<figcaption>右側に今の状態が出ます。「設定済み」の項目は変更しません。</figcaption></figure>
+<div>
+<h3>性能を抑えない</h3>
+<p>電源プラン、電源モード、ゲームモード、ウィンドウゲームの最適化（DirectX 10・11 のゲーム）</p>
+<h3>省電力で止めない</h3>
+<p>USB・PCIe の省電力、スリープ・画面オフ・ディスク停止</p>
+<h3>対戦中に割り込ませない</h3>
+<p>通知のポップアップ、固定キー（Shift 5回など）、バックグラウンド録画、Windows Update（7日間の停止）</p>
+<h3>操作と音をそろえる</h3>
+<p>マウス加速、コントローラーに移った音の出力先</p>
+</div>
+</div>
+<p>変更前の値を保存するので、「設定を元に戻す」を押せば戻せます（音の出力先を除く）。Windows Update は、7日たつと自動で再開します。</p>
 </section>
 
 <section>
@@ -85,7 +106,7 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <h2>現場で役立つ機能も搭載</h2>
 <div class="more">
 <h3>今ラグった！（タイムスタンプ）</h3>
-<p>原因になりそうなことは、押さなくても自動で記録されます。ラグを感じた瞬間に <kbd>Ctrl + Shift + M</kbd> を押すと、その時刻に印をつけ、約30秒後に前後の記録から原因の候補をまとめます。</p>
+<p>原因になりそうなことは、押さなくても自動で記録されます。ラグを感じた瞬間に <kbd>Ctrl + Shift + M</kbd> を押すと、その時刻に印をつけ、約30秒後に前後の記録から原因の候補をまとめます。キーは「設定」で変えられます。</p>
 <figure><div class="shot"><img src="img/mark.png" width="1890" height="276" loading="lazy" alt="13時24分40秒の「今ラグった」に対して、原因候補として「Windows Update が CPU を34%使用」と出ている"></div></figure>
 <h3>再生デバイスの自動切換</h3>
 <p>コントローラーをつないで音の出力先が変わっても、決めておいた機器へ約5秒で戻します。最初はオフなので、「設定」でオンにしてください。</p>
@@ -103,12 +124,13 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <li>診断の記録を、自動で外部に送ることはありません。</li>
 <li>キー入力、画面、通信の中身は記録しません。</li>
 <li>ゲームのファイルや動作は書き換えません。</li>
-<li>一括適用で変えた設定は、ボタンで元に戻せます（音の出力先を除く）。</li>
+<li>一括適用は、選んだ設定だけを変えます。変えた設定は、ボタンで元に戻せます（音の出力先を除く）。</li>
 <li>PC を返すときは「後片付け」で、設定を戻し、本体の記録を消せます。</li>
 </ul></div>
 <div class="keep"><h2>できないこと</h2>
 <ul>
 <li>ラグそのものを自動で直すことはできません。原因を探す手伝いをします。</li>
+<li>一括適用は、ラグの原因になりやすい設定を減らすものです。fps が必ず上がるわけではありません。</li>
 <li>ボタンを押してから画面が動くまでの遅れは測れません。</li>
 <li>コンセントの電圧は測れません。電力不足は、GPU の反応から「疑い」として知らせます。</li>
 <li>ゲームによっては、カクつきを測れないことがあります。確認できているのはストリートファイター6 です。</li>
@@ -118,11 +140,11 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 
 <section class="ask">
 <h2>テストに協力してくださる方へ</h2>
-<p>試験版（0.5.0）です。動作の確認は、まだ開発用の PC が中心です。いろいろな PC で試した結果を集めています。</p>
+<p>試験版（0.6.5）です。動作の確認は、まだ開発用の PC が中心です。いろいろな PC で試した結果を集めています。</p>
 <div class="two" style="margin-top:32px">
 <div class="keep"><h3>始め方</h3>
 <ol>
-<li><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.5.0/Lag-Tech-0.5.0.zip">zip をダウンロード</a>して展開します。</li>
+<li><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.5/Lag-Tech-0.6.5.zip">zip をダウンロード</a>して展開します。</li>
 <li>LagTech.exe を開き、確認が出たら「はい」を押します。</li>
 <li>いつもどおりゲームで遊びます。画面は × で閉じても、見張りは続きます。</li>
 </ol>
@@ -133,6 +155,7 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <li>出てきた原因候補は、合っていそうでしたか</li>
 <li>間違っていそうな「注意」や「異常」はありましたか</li>
 <li>Lag-Tech を動かして、ゲームが重くなりませんでしたか</li>
+<li>一括適用を使った場合、設定が変わり、元に戻せましたか</li>
 </ul>
 <p>感想は <a href="https://x.com/kokkenn">X（@kokkenn）</a> へお寄せください。ふだんは感想だけで十分です。Lag-Tech が落ちる、明らかにおかしな表示が出るなど、問題が起きたときだけ、先に DM でご連絡のうえ、LagTech.exe と同じ場所にできる「logs」フォルダを送ってください。PC の構成や、音声機器・アプリの名前が入っているので、投稿には添付しないでください。</p></div>
 </div>
@@ -141,7 +164,7 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <section>
 <h2>イベントで使う前に確認すること</h2>
 <ul>
-<li>PC の貸出元や会場に、ソフトを持ち込んで動かす許可を取ってください。</li>
+<li>PC の貸出元や会場に、ソフトを持ち込んで動かす許可を取ってください。一括適用を使うなら、設定を変えることも伝えてください。</li>
 <li>カクつきの計測には、管理者の権限が必要です。</li>
 <li>セキュリティソフトに止められないか、当日までに1台で試してください。</li>
 <li>再起動で元に戻る PC では、記録の保存先を USB メモリにしてください。</li>

@@ -28,6 +28,12 @@ public sealed record SystemState
     public bool SameUser { get; init; } = true;
     public string? FrameError { get; init; }
     public string? GameName { get; init; }
+    /// <summary>不足とみなす fps。決められないときは 0</summary>
+    public double TargetFps { get; init; }
+    /// <summary>fps が基準に届かない状態が続いている</summary>
+    public bool LowFps { get; init; }
+    /// <summary>fps が足りない間、上限に近い状態が続いているもの</summary>
+    public HighLoad HighLoad { get; init; }
     /// <summary>今回の Lag-Tech 起動後、直近5分のイベント</summary>
     public IReadOnlyList<LagEvent> Recent { get; init; } = [];
     public bool PreviousCrashed { get; init; }

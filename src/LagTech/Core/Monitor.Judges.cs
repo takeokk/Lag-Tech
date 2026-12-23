@@ -31,7 +31,7 @@ public sealed partial class Monitor
         }
         s.WifiDbm = _wifiDbm;
 
-        _ping.Configure(o.Mode == NetworkMode.Active, _net.Gateway, _settings.PingTarget ?? o.ExternalPingTarget);
+        _ping.Configure(o.Mode == NetworkMode.Active, _net.Gateway, o.ExternalPingTarget);
         if (o.Mode == NetworkMode.Active)
         {
             _ping.Read(ref s);
@@ -86,7 +86,7 @@ public sealed partial class Monitor
         if (pid == 0) pid = FullScreenPid();
         if (pid == _gamePid) return;
         Emit(_folder.Finish());
-        _gamePid = pid; _gameName = null; _prevFps = float.NaN; _emptyTicks = 0;
+        _gamePid = pid; _gameName = null; _prevFps = float.NaN; _emptyTicks = 0; _load.Reset();
         if (pid != 0)
         {
             _gameName = TryGetProcessName(pid);
@@ -104,7 +104,7 @@ public sealed partial class Monitor
 
     private static readonly string[] NotGames = ["explorer", "chrome", "msedge", "firefox", "brave", "vlc", "obs64", "ApplicationFrameHost", "LockApp", "ShellExperienceHost", "SearchHost", "powerpnt"];
 
-    /// <summary>プロファイルにないゲームでも測れるよう、画面全体を覆う最前面のウィンドウを対象にする。</summary>
+    /// <summary>名前を登録していないゲームでも測れるよう、画面全体を覆う最前面のウィンドウを対象にする。</summary>
     private int FullScreenPid()
     {
         nint h = GetForegroundWindow();
@@ -128,10 +128,20 @@ public sealed partial class Monitor
         _folder.Step(s.UnixMs, f.Frames > 0, SpikeFolder.LooksLoading(s.GameCpu, s.GameReadMBps, s.GpuUtil), _spikes, _folderOut);
         Emit(_folderOut);
         s.Loading = _folder.IsLoading(s.UnixMs);
-        if (s.Spikes > 0 && !s.Loading && (s.GpuReasons & GpuReason.SwPowerCap) != 0) Raise(EventKind.GpuThrottle, Level.Warn, "GPU の電力上限と同時にカクつきました", 10);
     }
 
     private void Emit(List<SpikeFolder.Output> list) { foreach (var o in list) Raise(EventKind.FrameSpike, o.Level, o.Message, 0, o.At); }
+
+    private static readonly HighLoad[] HighLoadKinds = [HighLoad.Gpu, HighLoad.Cpu];
+
+    /// <summary>fps が基準に届かず、GPU か CPU の高負荷が続いていたら、始まりを1回だけ記録する。</summary>
+    private void JudgeLoad(in Sample s, double targetFps, Profile.ThresholdSection th)
+    {
+        var before = _load.Load; _load.Step(s, targetFps, th.CpuSpikeWarnPercent); var started = _load.Load & ~before;
+        if (started == HighLoad.None) return;
+        var now = new SystemState { Now = s, TargetFps = targetFps };
+        foreach (var k in HighLoadKinds) if ((started & k) != 0) Raise(EventKind.HighLoad, Level.Warn, Diagnosis.HighLoadText(now, k) + Diagnosis.FpsText(now), 60);
+    }
 
     private void JudgeGpu(in Sample s, Profile.ThresholdSection th)
     {
@@ -140,7 +150,11 @@ public sealed partial class Monitor
         if ((r & GpuReason.HwThermal) != 0) Raise(EventKind.GpuThrottle, Level.Bad, $"GPU が過熱でクロックを下げました（{s.GpuTemp:0}℃）", 10);
         else if ((r & GpuReason.SwThermal) != 0) Raise(EventKind.GpuThrottle, Level.Warn, $"GPU が温度制限に達しました（{s.GpuTemp:0}℃）", 30);
         else if ((r & (GpuReason.HwSlowdown | GpuReason.PowerBrake)) == GpuReason.HwSlowdown) Raise(EventKind.GpuThrottle, Level.Bad, "GPU のハードウェア制限が作動", 10);
-        if ((r & GpuReason.SwPowerCap) != 0) Raise(EventKind.GpuThrottle, Level.Info, "GPU が電力上限に達しています（高負荷時は正常）", 300);
+        // 負荷が変わった瞬間に1秒だけ立つことがあるため、続いたときだけ知らせる
+        _powerCapSec = (r & GpuReason.SwPowerCap) != 0 ? _powerCapSec + 1 : 0;
+        if (_powerCapSec < 2) return;
+        Raise(EventKind.GpuThrottle, Level.Info, "GPU が電力上限に達しています（高負荷時は正常）", 300);
+        if (s.Spikes > 0 && !s.Loading) Raise(EventKind.GpuThrottle, Level.Warn, "GPU の電力上限と同時にカクつきました", 10);
     }
 
     private void JudgeCpu(in Sample s, Profile.ThresholdSection th)

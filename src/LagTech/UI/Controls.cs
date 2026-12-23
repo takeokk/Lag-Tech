@@ -15,15 +15,16 @@ internal static class Theme
 /// <summary>全体の判定と、カテゴリ別の状態を並べた帯。色だけに頼らず文字でも示す。</summary>
 internal sealed class HealthBoard : Control
 {
-    private List<CheckResult> _results = [];
+    private List<CheckResult> _results = []; private Func<string, string> _headline = _ => "";
     private string _signature = ""; private int _acked;
     public HealthBoard() { DoubleBuffered = true; ResizeRedraw = true; Height = 190; Dock = DockStyle.Top; }
 
     /// <param name="acked">確認済みの件数。r では「参考」に下げて渡す</param>
-    public void Set(List<CheckResult> r, int acked)
+    /// <param name="headline">分類名の下に出す短い値</param>
+    public void Set(List<CheckResult> r, int acked, Func<string, string> headline)
     {
-        string sig = string.Join("|", r.Select(x => $"{x.Category}{(int)x.Level}{(x.Level >= Level.Warn ? x.Item + x.Value : "")}")) + acked;
-        _results = r; _acked = acked;
+        string sig = string.Join("|", r.Select(x => $"{x.Category}{(int)x.Level}{(x.Level >= Level.Warn ? x.Item + x.Value : "")}")) + acked + string.Join("|", r.Select(x => x.Category).Distinct().Select(headline));
+        _results = r; _headline = headline; _acked = acked;
         if (sig == _signature) return;
         _signature = sig; Invalidate();
     }
@@ -51,7 +52,9 @@ internal sealed class HealthBoard : Control
             var r = new Rectangle(pad + i % cols * (w + gap), y0 + i / cols * (h + gap), w, h);
             using (var b = new SolidBrush(Theme.Tint(l))) g.FillRectangle(b, r);
             g.DrawRectangle(line, r);
-            TextRenderer.DrawText(g, name, Theme.Small, new Rectangle(r.X + gap, r.Y, r.Width - gap - (int)(40 * k), r.Height), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            string value = _headline(name); var area = new Rectangle(r.X + gap, r.Y, r.Width - gap - (int)(40 * k), r.Height);
+            if (value.Length > 0) { var half = area with { Height = area.Height / 2 }; TextRenderer.DrawText(g, value, Theme.Bold, half with { Y = area.Y + half.Height }, Theme.Text, TextFormatFlags.Top | TextFormatFlags.EndEllipsis); area = half; }
+            TextRenderer.DrawText(g, name, Theme.Small, area, Theme.Text, (value.Length > 0 ? TextFormatFlags.Bottom : TextFormatFlags.VerticalCenter) | TextFormatFlags.EndEllipsis);
             TextRenderer.DrawText(g, l.Mark(), Theme.Bold, new Rectangle(r.X, r.Y, r.Width - gap, r.Height), Theme.Of(l), TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
         }
     }

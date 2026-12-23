@@ -74,7 +74,7 @@ var profile = new Profile();
 SystemState Good() => new()
 {
     Elevated = true, GpuName = "NVIDIA GeForce RTX 4070", GameMode = true, Now = Sample.Empty(0) with { Cpu = 10, Mem = 40, GpuTemp = 60, GpuPower = 100, CpuPerf = 100, Dpc = 0 },
-    Power = new(true, false, false, 100, 0, PowerProvider.Balanced, "バランス", "標準", true, true, [PowerProvider.Balanced]),
+    Power = new(true, false, false, 100, 0, PowerProvider.HighPerformance, "高パフォーマンス", "標準", true, true, [PowerProvider.HighPerformance]),
     Displays = [new("DISPLAY1", "NVIDIA GeForce RTX 4070", 1920, 1080, 143.98, 144, true, false, false)],
     Audio = [new("a", "スピーカー", true, true), new("m", "マイク", false, true)], Network = new(true, false, 1000, false),
     Faults = new([], DateTime.Now.AddDays(-30), true),
@@ -163,6 +163,16 @@ Test("受信の途切れは対戦中だけ数え、ゲーム以外を無視す�
     for (int i = 0; i < 5; i++) r = FlowProvider.Take(g); True(!r.Active, "対戦の終了");
     FlowProvider.BeginBytes(); FlowProvider.Record(11, P(88), t); FlowProvider.Record(11, P(77), t); Eq((88, 100L), FlowProvider.EndBytes()); FlowProvider.Record(43, new byte[5], t);
 });
+Test("間隔が不規則な通信や、対戦後のまばらな通信を、途切れと言い続けない", () =>
+{
+    byte[] p = new byte[28]; BitConverter.TryWriteBytes(p, 78); long t = new DateTime(2026, 1, 1).ToFileTime(); var g = new List<FlowGap>(); FlowProvider.SetTarget(78, 100); int gaps = 0; FlowStats r = default;
+    void Sec(int packets, int gapMs) { for (int i = 1; i < packets; i++) FlowProvider.Record(43, p, t += (1000 - gapMs) * 10_000L / packets); FlowProvider.Record(43, p, t += gapMs * 10_000L); r = FlowProvider.Take(g); gaps += g.Count; }
+    for (int i = 0; i < 60; i++) Sec(25, 200); Eq(0, gaps); True(!r.Active, "不規則な通信");
+    for (int i = 0; i < 6; i++) Sec(60, 16); True(r.Active);
+    for (int i = 0; i < 30; i++) { Sec(60, 16); Sec(60, 16); Sec(60, 150); } Eq(30, gaps); True(r.Active, "3秒に1回の途切れは数え続ける");
+    for (int i = 0; i < 60; i++) Sec(3, 400); True(gaps < 60, $"対戦後 {gaps}"); True(!r.Active, "対戦後");
+    FlowProvider.SetTarget(0, 100);
+});
 Test("ping の集計: 1回の損失では騒がず、無応答の機器を異常にしない", () =>
 {
     float N = float.NaN; var one = PingStats.From([.. Enumerable.Repeat(10f, 30), N]); True(!one.LossBad(1)); Eq(10f, one.AvgMs);
@@ -226,8 +236,8 @@ Test("省電力だけの修復と、適用後に戻ったかの判定", () =>
 {
     Eq(Fix.PowerSaving, Diagnosis.Evaluate(Good() with { Power = sw with { UsbSuspendOff = false } }, profile).Single(r => r.Item == "USB・PCIe 省電力").FixId);
     var d = Temp(); var a = new SettingsApplier(d, Temp()); var p = new Profile(); var hi = sw with { PlanId = PowerProvider.HighPerformance, AvailablePlans = [PowerProvider.Balanced, PowerProvider.HighPerformance] };
-    Json.Save(Path.Combine(d, "undo.json"), new UndoRecord { Profile = p.ProfileName, PowerValues = [new(hi.PlanId, PowerProvider.UsbGroup, PowerProvider.UsbSuspend, 1, 1)] });
-    True(!a.IsReverted(p, hi), "プランを変えていなければ、指定と違っても戻ったとは言わない"); True(a.IsReverted(p, hi with { UsbSuspendOff = false })); True(!a.IsReverted(p, hi with { PcieAspmOff = false }));
+    Json.Save(Path.Combine(d, "undo.json"), new UndoRecord { Profile = Profile.Name, PowerValues = [new(hi.PlanId, PowerProvider.UsbGroup, PowerProvider.UsbSuspend, 1, 1)] });
+    True(!a.IsReverted(hi), "プランを変えていなければ、指定と違っても戻ったとは言わない"); True(a.IsReverted(hi with { UsbSuspendOff = false })); True(!a.IsReverted(hi with { PcieAspmOff = false }));
 });
 Test("元に戻す記録は、別のフォルダから起動しても、本体が復元されても使える", () =>
 {
@@ -246,11 +256,110 @@ Test("エラーの記録は同じものを1回だけ書き、後片付けで消�
     True(first is not null && File.ReadAllText(first).Contains("試験")); Eq(1, Directory.GetFiles(d).Length); True(Cleanup.OwnFiles(d).Contains(first!));
 });
 Test("別のユーザーで昇格しているときは、ゲームモードを判定しない", () => { Eq(Level.Warn, L(Good() with { GameMode = false }, "設定・記録", "ゲームモード")); Eq(Level.Info, L(Good() with { GameMode = false, SameUser = false }, "設定・記録", "ゲームモード")); });
-Test("ホットキーの読み取り", () => { True(Hotkey.TryParse("Ctrl+Shift+L", out uint m, out uint k)); Eq(6u, m); Eq(76u, k); True(!Hotkey.TryParse("L", out _, out _)); True(!Hotkey.TryParse("Ctrl+F12", out _, out _)); });
-Test("同梱プロファイルが読める", () =>
+Test("押されたキーを表記に変える。普段使う組み合わせは受け付けない", () =>
 {
-    var dir = AppContext.BaseDirectory; while (dir is not null && !File.Exists(Path.Combine(dir, "SPEC.md"))) dir = Path.GetDirectoryName(dir);
-    var err = new List<string>(); var l = Profile.LoadAll(Path.Combine(dir!, "profiles"), err); Eq(0, err.Count); Eq("SF6 オフライン大会 標準", l[0].ProfileName); Eq(NetworkMode.Passive, l[0].Network.Mode); Eq(NetworkMode.Active, l[1].Network.Mode); Eq("", l[1].Network.ExternalPingTarget); Eq(PowerPlan.Balanced, l[0].Power.TargetPlan);
+    foreach (var (k, want) in new (Keys, string?)[] { (Keys.Control | Keys.Shift | Keys.K, "Ctrl+Shift+K"), (Keys.Control | Keys.Alt | Keys.D1, "Ctrl+Alt+1"), (Keys.Shift | Keys.F9, "Shift+F9"),
+        (Keys.Control | Keys.C, null), (Keys.L, null), (Keys.F5, null), (Keys.Alt | Keys.F4, null), (Keys.Control | Keys.F12, null), (Keys.Control | Keys.Shift | Keys.Tab, null) })
+    { Eq(want, Hotkey.FromKeys(k)); if (want is not null) True(Hotkey.TryParse(want, out _, out _), want); }
+});
+Test("ホットキーの読み取り", () => { True(Hotkey.TryParse("Ctrl+Shift+L", out uint m, out uint k)); Eq(6u, m); Eq(76u, k); True(!Hotkey.TryParse("L", out _, out _)); True(!Hotkey.TryParse("Ctrl+F12", out _, out _)); });
+Test("選んだ fps の基準とネットワークが、共通の設定に重なる", () =>
+{
+    var d = new AppSettings().ToProfile(); Eq(0.0, d.PerformanceThresholds.TargetFps); Eq(NetworkMode.Active, d.Network.Mode); True(d.Network.WarnOnWifi); Eq("", d.Network.ExternalPingTarget); Eq(PowerPlan.HighPerformance, d.Power.TargetPlan);
+    var p = new AppSettings { TargetFps = 60, Network = NetworkMode.Passive, PingTarget = "x.jp" }.ToProfile(); True(!p.Network.WarnOnWifi); Eq("fps の基準: 60fps / ネットワーク監視: パッシブ監視（ping なし）", p.Summary); Eq(PowerPlan.Balanced, new AppSettings { PowerPlan = PowerPlan.Balanced }.ToProfile().Power.TargetPlan);
+    var f = Path.Combine(Temp(), "s.json"); File.WriteAllText(f, "{\"profile\":\"SF6 オフライン大会 標準\",\"stations\":{\"a\":\"12\"}}"); var old = Json.Load<AppSettings>(f)!; Eq("12", old.Stations["a"]); Eq(NetworkMode.Active, old.Network); // 0.5.0 の設定
+    DisplayInfo[] m = [new("s", "g", 1920, 1080, 60, 60, false, false, false), new("m", "g", 2560, 1440, 143.98, 144, true, false, false)];
+    Eq(144.0, Diagnosis.TargetFps(d, m)); Eq(60.0, Diagnosis.TargetFps(p, m)); Eq(0.0, Diagnosis.TargetFps(d, []));
+});
+Test("fps 不足は、GPU か CPU の高負荷が続くときだけ知らせる", () =>
+{
+    LoadJudge Run(int sec, float fps, float gpu, float cpu, double target = 60, bool loading = false, LoadJudge? j = null) { j ??= new(); for (int i = 0; i < sec; i++) j.Step(Sample.Empty(0) with { Fps = fps, GpuUtil = gpu, Cpu = cpu, Loading = loading }, target, 85); return j; }
+    Eq(HighLoad.None, Run(9, 52, 99, 40).Load); var g = Run(10, 52, 99, 40); Eq(HighLoad.Gpu, g.Load); True(g.LowFps);
+    Eq(HighLoad.Gpu, Run(3, 60, 99, 40, j: g).Load); Eq(HighLoad.None, Run(3, 60, 99, 40, j: g).Load);
+    Eq(HighLoad.Cpu, Run(20, 52, 70, 95).Load); Eq(HighLoad.Gpu | HighLoad.Cpu, Run(20, 52, 99, 95).Load);
+    var capped = Run(60, 60, 40, 30, 144); Eq(HighLoad.None, capped.Load); True(capped.LowFps, "60fps 固定のゲームは高負荷ではない");
+    Eq(HighLoad.None, Run(60, 59.9f, 99, 95).Load); Eq(HighLoad.None, Run(60, 30, 99, 95, loading: true).Load); Eq(HighLoad.None, Run(60, float.NaN, 99, 95).Load); Eq(HighLoad.None, Run(60, 52, 99, 95, 0).Load); Eq(HighLoad.None, Run(60, 52, float.NaN, 20).Load);
+});
+Test("高負荷の表示と、健康診断の上側に出す値", () =>
+{
+    var s = Good() with { TargetFps = 60, LowFps = true, HighLoad = HighLoad.Gpu, GameName = "g" }; s = s with { Now = s.Now with { GpuUtil = 99, Fps = 52 } };
+    var r = Diagnosis.Evaluate(s, profile).Single(x => x.Category == "GPU" && x.Item == "負荷"); Eq(Level.Warn, r.Level); True(r.Value.StartsWith("GPU の高負荷状態が続いています。")); Eq(Level.Ok, L(s, "CPU"));
+    Eq(Level.Ok, L(s with { HighLoad = HighLoad.None }, "フレームタイム")); Eq(Level.Warn, L(s with { HighLoad = HighLoad.Cpu }, "CPU", "負荷"));
+    Eq("99%", Diagnosis.Headline(s, "GPU")); Eq("10%", Diagnosis.Headline(s, "CPU")); Eq("フルHD - 144fps", Diagnosis.Headline(s, "映像出力")); Eq("", Diagnosis.Headline(Good(), "GPU")); Eq("", Diagnosis.Headline(s, "電源・給電"));
+    string H(int w, int h) => Diagnosis.Headline(s with { Displays = [new("D", "g", w, h, 59.94, 60, true, false, false)] }, "映像出力"); Eq("2K - 60fps", H(2560, 1440)); Eq("4K - 60fps", H(3840, 2160)); Eq("3440×1440 - 60fps", H(3440, 1440));
+});
+Test("一括適用は、変更が必要な項目だけを選んでおく", () =>
+{
+    var now = new DateTime(2026, 12, 23, 0, 0, 0, DateTimeKind.Utc);
+    var clean = new WindowsState(false, false, now.AddDays(6), PowerProvider.BestPerformanceMode, false, false, true);
+    var dirty = new WindowsState(true, true, null, Guid.Empty, true, true, false);
+    PlanState ok = new(true, true, true), off = new(false, false, false);
+    List<ApplyOption> O(SystemState s, WindowsState w, Func<Guid, PlanState> plan, Profile? p = null) => ApplyOption.List(s, p ?? profile, w, plan, now);
+    string Need(List<ApplyOption> o) => string.Join(",", o.Where(x => x.Needed).Select(x => x.Item));
+    Eq("", Need(O(Good(), clean, _ => ok))); Eq(13, O(Good(), clean, _ => ok).Count);
+    var bad = Good() with { GameMode = false, Audio = [new("p", "スピーカー (Wireless Controller)", true, true)], Power = sw with { AvailablePlans = [PowerProvider.Balanced, PowerProvider.HighPerformance] } };
+    Eq("Plan,Mode,Usb,Pcie,Sleep,GameMode,Recording,ShortcutKeys,MouseAccel,Notifications,WindowedOpt,UpdatePause,Audio", Need(O(bad, dirty, _ => off)));
+    Eq("Plan,Mode,Usb,Pcie,Sleep,UpdatePause,Audio", Need(O(bad with { SameUser = false }, dirty, _ => off))); Eq("", Need(O(Good() with { Elevated = false }, clean with { PausedUntil = null }, _ => ok)));
+    Eq("UpdatePause", Need(O(Good(), clean with { PausedUntil = now.AddHours(3) }, _ => ok))); // まもなく切れる
+    Eq("", Need(O(Good() with { Power = sw }, clean, _ => ok))); // 高パフォーマンスがない PC
+    Eq("", Need(O(Good() with { Power = null, GameMode = null }, clean with { ShortcutKeys = null, AcMode = null, MouseAccel = null, WindowedOpt = null }, _ => off)));
+    var target = O(Good() with { Power = bad.Power }, clean, g => g == PowerProvider.HighPerformance ? off : ok); Eq("Plan,Usb,Pcie,Sleep", Need(target)); True(target.Single(x => x.Item == ApplyItem.Usb).Current.Contains("切り替え先"));
+    var keep = new Profile(); keep.Power.TargetPlan = PowerPlan.KeepCurrent; Eq("Usb,Pcie,Sleep", Need(O(Good() with { Power = bad.Power }, clean, _ => off, keep)));
+});
+Test("マウス加速・通知・ウィンドウゲーム最適化の判定と書き換え（試験用のキー）", () =>
+{
+    True(WindowsSettings.IsMouseAccel([6, 10, 1])); True(!WindowsSettings.IsMouseAccel([0, 0, 0])); True(!WindowsSettings.IsMouseAccel([]));
+    True(!WindowsSettings.IsWindowedOptOn(null)); True(!WindowsSettings.IsWindowedOptOn("VRROptimizeEnable=1;")); True(WindowsSettings.IsWindowedOptOn("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;"));
+    True(!WindowsSettings.IsWindowedOptOn("VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;"));
+    Eq("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", WindowsSettings.WithWindowedOpt("VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;"));
+    Eq("SwapEffectUpgradeEnable=1;", WindowsSettings.WithWindowedOpt(null));
+    string name = @"Software\LagTechTest-" + Guid.NewGuid().ToString("N")[..8]; using var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(name);
+    try
+    {
+        True(WindowsSettings.ReadToastEnabled(root) is null);
+        True(WindowsSettings.WriteToastEnabled(0, root)); Eq(0, WindowsSettings.ReadToastEnabled(root)!.Value);
+        True(WindowsSettings.WriteToastEnabled(null, root)); True(WindowsSettings.ReadToastEnabled(root) is null, "元の値なしに戻す");
+        True(WindowsSettings.ReadDirectXGlobalSettings(root) is null);
+        True(WindowsSettings.WriteDirectXGlobalSettings("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", root));
+        Eq("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", WindowsSettings.ReadDirectXGlobalSettings(root));
+        True(WindowsSettings.WriteDirectXGlobalSettings(null, root)); True(WindowsSettings.ReadDirectXGlobalSettings(root) is null);
+    }
+    finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(name); }
+});
+Test("変更前の値を保存できなければ、何も変更せず記録も残さない", () =>
+{
+    var local = Temp(); var file = Path.Combine(Temp(), "x"); File.WriteAllText(file, ""); // ファイルの下にはフォルダを作れない
+    var a = new SettingsApplier(Path.Combine(file, "sub"), local); var log = a.Apply(profile, ApplyItem.UpdatePause);
+    Eq(1, log.Count); True(log[0].StartsWith("失敗: 変更前の値を保存できない")); True(!a.HasUndo);
+});
+Test("固定キーは、使っていないときだけショートカットを切る", () =>
+{
+    True(WindowsSettings.IsActive(0x1FE)); Eq(0x1F2u, WindowsSettings.WithoutShortcut(0x1FE)); True(!WindowsSettings.IsActive(0x1FF)); Eq(0x1FFu, WindowsSettings.WithoutShortcut(0x1FF)); Eq(0x1F2u, WindowsSettings.WithoutShortcut(0x1F2));
+});
+Test("Windows Update と録画の設定を書き、元の状態に戻せる（試験用のキー）", () =>
+{
+    string name = @"Software\LagTechTest-" + Guid.NewGuid().ToString("N")[..8]; using var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(name);
+    try
+    {
+        var before = WindowsSettings.ReadPause(root); Eq(6, before.Count); True(before.Values.All(v => v is null)); True(WindowsSettings.PausedUntil(root) is null);
+        var now = new DateTime(2026, 12, 23, 1, 2, 3, DateTimeKind.Utc); var v = WindowsSettings.PauseValues(now, 7); Eq("2026-12-23T01:02:03Z", v["PauseUpdatesStartTime"]); Eq("2026-12-30T01:02:03Z", v["PauseQualityUpdatesEndTime"]);
+        True(WindowsSettings.WritePause(v, root)); Eq(now.AddDays(7), WindowsSettings.PausedUntil(root)!.Value);
+        var u = Path.Combine(Temp(), "u.json"); Json.Save(u, new UndoRecord { UpdatePause = before, ShortcutFlags = [510, 126, 62], RecordingBefore = 1 }); var back = Json.Load<UndoRecord>(u)!; Eq(126u, back.ShortcutFlags![1]);
+        True(WindowsSettings.WritePause(back.UpdatePause!, root)); True(WindowsSettings.ReadPause(root).Values.All(x => x is null), "なかった値は消す");
+        True(WindowsSettings.ReadRecording(root) is null); True(WindowsSettings.WriteRecording(1, root)); Eq(1, WindowsSettings.ReadRecording(root)!.Value);
+    }
+    finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(name); }
+});
+Test("適用後に別の電源プランを選び直しても、「元に戻った」とは言わない", () =>
+{
+    var d = Temp(); var a = new SettingsApplier(d, Temp()); Guid[] all = [PowerProvider.Balanced, PowerProvider.HighPerformance];
+    Json.Save(Path.Combine(d, "undo.json"), new UndoRecord { Profile = Profile.Name, PlanId = PowerProvider.Balanced, AppliedPlan = PowerProvider.HighPerformance });
+    True(!a.IsReverted(sw with { PlanId = PowerProvider.HighPerformance, AvailablePlans = all })); True(a.IsReverted(sw with { AvailablePlans = all }));
+});
+Test("電源プラン: 究極のパフォーマンスは指定を満たす", () =>
+{
+    Guid[] all = [PowerProvider.Balanced, PowerProvider.HighPerformance, PowerProvider.Ultimate]; Level P(Guid g, Guid[] a) => L(Good() with { Power = sw with { PlanId = g, AvailablePlans = a } }, "電源・給電", "電源プラン");
+    Eq(Level.Warn, P(PowerProvider.Balanced, all)); Eq(Level.Ok, P(PowerProvider.HighPerformance, all)); Eq(Level.Ok, P(PowerProvider.Ultimate, all)); Eq(Level.Info, P(PowerProvider.Balanced, [PowerProvider.Balanced]));
 });
 
 // 記録済みのログで、イベントの行数がどう変わるかを見る: --replay session-*.jsonl
@@ -287,7 +396,7 @@ if (args.Contains("--system"))
             True(PowerProvider.Write(plan, g, s, ac, dc), "書き込み失敗"); Eq(ac, PowerProvider.ReadAc(plan, g, s)!.Value); Eq(dc, PowerProvider.ReadDc(plan, g, s)!.Value);
         }
         var mode = PowerProvider.ReadUserMode(true); Console.WriteLine($"  電源モード {mode}");
-        True(PowerProvider.SetActivePlan(plan), "プラン適用失敗"); Eq(plan, PowerProvider.GetActivePlan()); Eq(mode, PowerProvider.ReadUserMode(true));
+        True(PowerProvider.SetActivePlan(plan), "プラン適用失敗"); Eq(plan, PowerProvider.GetActivePlan()); True(mode is not { } m || PowerProvider.SetAcMode(m), "電源モード"); Eq(mode, PowerProvider.ReadUserMode(true));
     });
     Test("音声出力の切替 API（同じデバイス）", () =>
     {
@@ -295,6 +404,9 @@ if (args.Contains("--system"))
         True(AudioProvider.SetDefault(o.Id, 1), "切替失敗"); Eq(o.Id, a.Read().First(d => d.IsOutput && d.IsDefault).Id);
     });
     Test("Wi-Fi の電波強度", () => { using var w = new WifiProvider(); Console.WriteLine($"  Wi-Fi {w.ReadDbm()} dBm"); });
+    Test("固定キーの読み書き（同じ値）", () => { var f = WindowsSettings.ReadShortcutFlags()!; Console.WriteLine($"  固定キー {string.Join(",", f)}"); True(WindowsSettings.WriteShortcutFlags(f)); True(f.SequenceEqual(WindowsSettings.ReadShortcutFlags()!)); });
+    Test("マウス加速の読み書き（同じ値）", () => { var m = WindowsSettings.ReadMouseParams()!; Console.WriteLine($"  マウス加速 {string.Join(",", m)}"); True(WindowsSettings.WriteMouseParams(m)); True(m.SequenceEqual(WindowsSettings.ReadMouseParams()!)); });
+    Test("スリープの設定の読み取り", () => { var st = PowerProvider.ReadPlan(PowerProvider.GetActivePlan()); Console.WriteLine($"  {st} / {WindowsSettings.Read()}"); True(st.StaysAwake is not null); });
     Test("ログオン中のユーザーの照合", () => True(SettingsApplier.IsConsoleUser()));
 }
 

@@ -13,7 +13,7 @@ internal sealed partial class MainForm : Form
     private const int HkShow = 1, HkMark = 2, WM_HOTKEY = 0x312, WM_DEVICECHANGE = 0x219, WM_DISPLAYCHANGE = 0x7E, WM_POWERBROADCAST = 0x218;
     internal static readonly int WmShow = RegisterWindowMessageW("LagTech.Show");
 
-    private readonly AppSettings _settings; private readonly List<Profile> _profiles; private readonly Monitor _mon;
+    private readonly AppSettings _settings; private readonly Monitor _mon;
     private readonly NotifyIcon _tray; private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 }, _deviceDelay = new() { Interval = 800 };
     private readonly HealthBoard _board = new();
     private readonly Grid _checks = new(("状態", 7), ("分類", 12), ("項目", 15), ("内容", 26), ("対処（ダブルクリックで修復）", 30), ("確認", 10));
@@ -28,22 +28,23 @@ internal sealed partial class MainForm : Form
     private readonly CheckBox _showPast = new() { Text = "過去の起動も表示", AutoSize = true, Font = Theme.Body, Margin = new(8, 10, 8, 4) };
     private readonly Label _status = new() { Dock = DockStyle.Bottom, Height = 28, Font = Theme.Small, ForeColor = Theme.Sub, TextAlign = ContentAlignment.MiddleLeft, Padding = new(12, 0, 0, 0) };
     private readonly Label _readyHead = Head("まだ実行していません"), _fleetHead = Head("各台で「開場前チェック」を保存した USB メモリなどを読み込みます");
-    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Font = Theme.Body, Padding = new(14, 6) };
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Font = Theme.Body, Padding = new(9, 6) };
+    private readonly FlowLayoutPanel _choices = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Color.Transparent, Margin = Padding.Empty };
     private readonly TextBox _station = new() { Width = 160, Font = Theme.Body };
     private readonly Label _dataDir = new() { AutoSize = true, Font = Theme.Body, MaximumSize = new(700, 0) };
-    private Action? _reloadAudio;
-    private Button _undo = null!, _ackAll = null!; private bool _exit, _marking;
+    private Button _undo = null!, _ackAll = null!; private bool _exit, _marking, _busy;
 
-    public MainForm(AppSettings settings, List<Profile> profiles, Profile current, Monitor mon, IReadOnlyList<string> profileErrors)
+    public MainForm(AppSettings settings, Monitor mon)
     {
-        _settings = settings; _profiles = profiles; _mon = mon;
+        _settings = settings; _mon = mon;
         SuspendLayout(); // 全部品を並べてから、画面の拡大率に合わせて一度だけ拡大する
         AutoScaleDimensions = new(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
         Text = "Lag-Tech " + Application.ProductVersion.Split('+')[0]; Font = Theme.Body; BackColor = Theme.Back;
-        ClientSize = new(1080, 720); MinimumSize = new(860, 560); StartPosition = FormStartPosition.CenterScreen; Icon = MakeIcon();
+        ClientSize = new(1080, 720); MinimumSize = new(1000, 560); StartPosition = FormStartPosition.CenterScreen; Icon = MakeIcon();
 
-        _tabs.TabPages.AddRange([ChecksPage(), EventsPage(), NetPage(), PadsPage(), ReadyPage(), FleetPage(), SettingsPage(current)]);
-        Controls.Add(_tabs); Controls.Add(_status);
+        _tabs.TabPages.AddRange([ChecksPage(), EventsPage(), NetPage(), PadsPage(), ReadyPage(), FleetPage(), SettingsPage()]);
+        BuildChoices();
+        Controls.Add(_choices); Controls.Add(_tabs); Controls.Add(_status);
         ResumeLayout(false); PerformLayout();
 
         var menu = new ContextMenuStrip();
@@ -57,14 +58,21 @@ internal sealed partial class MainForm : Form
         _deviceDelay.Tick += (_, _) => { _deviceDelay.Stop(); _mon.NotifyDevicesChanged(); };
         _mon.Notice += msg => { if (IsHandleCreated && !IsDisposed) try { BeginInvoke(() => _tray.ShowBalloonTip(5000, "Lag-Tech", msg, ToolTipIcon.Warning)); } catch (InvalidOperationException) { } };
         VisibleChanged += (_, _) => UpdateTimer(); Resize += (_, _) => UpdateTimer();
-        if (profileErrors.Count > 0) Shown += (_, _) => MessageBox.Show(this, "読み込めないプロファイルがあります。\n\n" + string.Join("\n", profileErrors), "Lag-Tech", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     /// <summary>非表示・最小化中は画面の更新を完全に止める。</summary>
     private void UpdateTimer() { bool on = Visible && WindowState != FormWindowState.Minimized; if (_timer.Enabled != on) _timer.Enabled = on; if (on) RefreshUi(); }
 
     private static Label Head(string t) => new() { Text = t, AutoSize = true, Font = Theme.Bold, Margin = new(8, 11, 8, 4) };
-    private static Button Btn(string t, Action a) { var b = new Button { Text = t, AutoSize = true, Font = Theme.Body, Padding = new(4, 0, 4, 0), Margin = new(4), UseVisualStyleBackColor = true }; b.Click += (_, _) => a(); return b; }
+    private static Button Btn(string t, Action a) { var b = new Button { Text = t, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = Theme.Body, Padding = new(10, 3, 10, 3), Margin = new(4), UseVisualStyleBackColor = true }; b.Click += (_, _) => a(); return b; }
+    /// <summary>ほかのボタンと役割が違うことを、色で示す。</summary>
+    private static Button Flat(Button b, Color back, Color fore)
+    {
+        bool main = back != Theme.Back;
+        b.UseVisualStyleBackColor = false; b.FlatStyle = FlatStyle.Flat; b.BackColor = back; b.ForeColor = fore; b.Font = main ? Theme.Bold : Theme.Small; if (main) b.Padding = new(24, 3, 24, 3);
+        b.FlatAppearance.BorderColor = main ? back : Theme.Line; b.FlatAppearance.MouseOverBackColor = main ? ControlPaint.Dark(back, 0.02f) : Color.White;
+        return b;
+    }
     private static FlowLayoutPanel Bar(params Control[] c) { var p = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new(8, 4, 8, 4), BackColor = Theme.Back }; p.Controls.AddRange(c); return p; }
     private static TabPage Page(string t, Control fill, params Control[] tops) { var p = new TabPage(t) { BackColor = Theme.Back }; p.Controls.Add(fill); foreach (var c in tops.Reverse()) p.Controls.Add(c); return p; }
 
@@ -77,7 +85,7 @@ internal sealed partial class MainForm : Form
         {
             case 0:
                 var acked = r.Where(_mon.Acks.Has).ToHashSet();
-                _board.Set(r.Select(x => acked.Contains(x) ? x with { Level = Level.Info } : x).ToList(), acked.Count);
+                _board.Set(r.Select(x => acked.Contains(x) ? x with { Level = Level.Info } : x).ToList(), acked.Count, c => Diagnosis.Headline(st, c));
                 _ackAll.Enabled = r.Any(x => x.Level >= Level.Warn && !acked.Contains(x));
                 _checks.SetRows(r.OrderByDescending(x => x.Level < Level.Warn ? 0 : acked.Contains(x) ? 1 : (int)x.Level)
                     .Select(x => new Grid.Row([x.Level.Mark(), x.Category, x.Item, x.Value, x.Advice + (x.FixId is not null ? "　▶修復" : ""), x.Level < Level.Warn ? "" : acked.Contains(x) ? "☑ 確認済み" : "☐ 確認"], x.Level, Faded: acked.Contains(x), Tag: x)));
@@ -89,7 +97,7 @@ internal sealed partial class MainForm : Form
                 break;
         }
         string where = _mon.Store.LastError is null ? "記録中" : "記録を保存できません（メモリに保持中）";
-        _status.Text = $"{_mon.Profile.ProfileName}　|　{where}　|　{(st.Elevated ? "管理者" : "一般権限（フレームタイム計測なし）")}　|　表示 {_mon.Profile.Ui.ShowHotkey}　今ラグった {_mon.Profile.Ui.MarkerHotkey}";
+        _status.Text = $"{_mon.Profile.Summary}　|　{where}　|　{(st.Elevated ? "管理者" : "一般権限（フレームタイム計測なし）")}　|　表示 {Hotkey.Show(_settings.ShowHotkey)}　今ラグった {Hotkey.Show(_settings.MarkerHotkey)}";
     }
 
     private IEnumerable<Grid.Row> EventRows()
@@ -121,35 +129,40 @@ internal sealed partial class MainForm : Form
 
     private async void FixOne(string id)
     {
+        if (id == Fix.All) { ApplyAll(); return; }
         if (id == Fix.DisplaySettings) { Open("ms-settings:display"); return; }
-        var log = await Task.Run(() => _mon.RunFix(id));
-        if (IsDisposed) return;
-        if (id == Fix.Audio && log.Any(l => l.StartsWith("失敗", StringComparison.Ordinal))) Open("ms-settings:sound");
-        ShowLog("修復の結果", log);
+        await RunBusy("修復の結果", () => _mon.RunFix(id), log => { if (id == Fix.Audio && log.Any(l => l.StartsWith("失敗", StringComparison.Ordinal))) Open("ms-settings:sound"); });
+    }
+
+    /// <summary>設定を変える処理を1つずつ裏で実行し、結果を出す。実行中に押されたものは無視する。</summary>
+    private async Task RunBusy(string title, Func<List<string>> work, Action<List<string>>? done = null)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var log = await Task.Run(work);
+            if (IsDisposed) return;
+            done?.Invoke(log);
+            ShowLog(title, log);
+        }
+        finally { _busy = false; }
     }
 
     private async void ApplyAll()
     {
-        var p = _mon.Profile;
-        var lines = new List<string>();
-        string plan = PowerProvider.PlanGuid(p.Power.TargetPlan) is { } g ? PowerProvider.PlanName(g) : "変更しない";
-        lines.Add($"・電源プラン: {plan}（Windows の「電源モード」は変更しません）");
-        var savings = new[] { p.Power.DisableUsbSelectiveSuspend ? "USB" : null, p.Power.DisablePcieLinkStatePowerManagement ? "PCIe" : null }.OfType<string>().ToArray();
-        if (savings.Length > 0) lines.Add($"・{string.Join(" / ", savings)} の省電力: オフ");
-        if (p.Windows.EnableGameMode) lines.Add("・ゲームモード: オン");
-        if (p.Audio.BlockControllerAudioAsDefault || p.Audio.PreferredOutputDeviceMatch.Length > 0) lines.Add("・音声: コントローラー以外に切り替え（必要な場合）");
-        if (MessageBox.Show(this, $"「{p.ProfileName}」の設定を適用します。\n\n{string.Join("\n", lines)}\n\n変更前の値は保存し、後で元に戻せます（音声の切り替えを除く）。", "設定の一括適用", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        var log = await Task.Run(() => _mon.RunFix(Fix.All));
-        if (IsDisposed) return;
-        if (p.Windows.RemindDoNotDisturb) log.Add("確認: 通知を止めるには、画面右下の時計を押して「応答不可」をオンにしてください");
-        ShowLog("適用の結果", log);
+        if (_busy) return;
+        ApplyItem items;
+        using (var d = new ApplyDialog(ApplyOption.List(_mon.State, _mon.Profile, WindowsSettings.Read(), PowerProvider.ReadPlan, DateTime.UtcNow))) { if (d.ShowDialog(this) != DialogResult.OK) return; items = d.Selected; }
+        await RunBusy("適用の結果", () => _mon.Apply(items), log =>
+        {
+            if (!_mon.Profile.Windows.RemindDoNotDisturb) return;
+            // 通知の設定は、サインインし直すまで効かないことがある
+            log.Add((items.HasFlag(ApplyItem.Notifications) ? "確認: 通知の設定は、サインインし直すまで効かないことがあります。すぐに" : "確認: 通知を") + "止めるには、画面右下の時計を押して「応答不可」をオンにしてください");
+        });
     }
 
-    private async void UndoAll()
-    {
-        var log = await Task.Run(_mon.UndoSettings);
-        if (!IsDisposed) ShowLog("元に戻した結果", log);
-    }
+    private async void UndoAll() => await RunBusy("元に戻した結果", _mon.UndoSettings);
 
     private async void RunReady()
     {
@@ -230,16 +243,20 @@ internal sealed partial class MainForm : Form
 #if DEV
     protected override bool ShowWithoutActivation => true; // 自動確認で、使用中のアプリの邪魔をしない
     private void RegisterHotkeys() { }
+    private bool RegisterHotkey(int id, string text) => text.Length == 0 || Hotkey.TryParse(text, out _, out _);
 #else
+    private bool RegisterHotkey(int id, string text) => text.Length == 0 || (Hotkey.TryParse(text, out uint mod, out uint key) && RegisterHotKey(Handle, id, mod | 0x4000, key));
     private void RegisterHotkeys()
     {
-        UnregisterHotKey(Handle, HkShow); UnregisterHotKey(Handle, HkMark);
+        ReleaseHotkeys();
         var bad = new List<string>();
-        foreach (var (id, text) in new[] { (HkShow, _mon.Profile.Ui.ShowHotkey), (HkMark, _mon.Profile.Ui.MarkerHotkey) })
-            if (!Hotkey.TryParse(text, out uint mod, out uint key) || !RegisterHotKey(Handle, id, mod | 0x4000, key)) bad.Add(text);
-        if (bad.Count > 0) _tray.ShowBalloonTip(5000, "ホットキーを登録できません", string.Join("、", bad) + " は他のソフトが使用中か、書き方が正しくありません", ToolTipIcon.Warning);
+        foreach (var (id, text) in new[] { (HkShow, _settings.ShowHotkey), (HkMark, _settings.MarkerHotkey) })
+            if (!RegisterHotkey(id, text)) bad.Add(text);
+        if (bad.Count > 0) _tray.ShowBalloonTip(5000, "ホットキーを登録できません", string.Join("、", bad) + " は他のソフトが使用中か、書き方が正しくありません。「設定」タブで変えられます", ToolTipIcon.Warning);
     }
 #endif
+
+    private void ReleaseHotkeys() { UnregisterHotKey(Handle, HkShow); UnregisterHotKey(Handle, HkMark); }
 
     protected override void WndProc(ref Message m)
     {
@@ -259,7 +276,7 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        UnregisterHotKey(Handle, HkShow); UnregisterHotKey(Handle, HkMark);
+        ReleaseHotkeys();
         _timer.Dispose(); _deviceDelay.Dispose(); _tray.Visible = false; _tray.Dispose();
         base.OnFormClosed(e); Application.ExitThread();
     }

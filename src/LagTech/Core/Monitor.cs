@@ -40,8 +40,8 @@ public sealed partial class Monitor : IDisposable
     private int _disposed;
     private string? _lastGoodOut, _lastGoodIn, _prevOut;
     private readonly SpikeFolder _folder = new(33.3); private readonly AudioKeeper _keeper = new(); private volatile bool _keeperReset;
-    private Profile _baseProfile; private int _emptyTicks;
-    private float _prevFps = float.NaN; private int _cpuLowSec, _cpuHighSec, _gamePid; private string? _gameName;
+    private readonly LoadJudge _load = new(); private int _emptyTicks;
+    private float _prevFps = float.NaN; private int _powerCapSec, _cpuLowSec, _cpuHighSec, _gamePid; private string? _gameName;
 
     public BootInfo Boot { get; }
     public AckBook Acks { get; } = new();
@@ -57,15 +57,18 @@ public sealed partial class Monitor : IDisposable
     public SystemState State => _state;
     public Sample[] Samples(int max = Capacity) => _samples.Latest(max);
     public LagEvent[] Events => _events.Latest();
-    public Profile Profile { get => _profile; set { _baseProfile = value; _profile = value.WithAudio(_settings.AudioReturn.GetValueOrDefault(Machine.Key)); _keeperReset = true; _powerDirty = _displayDirty = _audioDirty = _profileDirty = true; } }
+    public Profile Profile => _profile;
 
-    public Monitor(AppSettings settings, Profile profile)
+    /// <summary>AppSettings の変更を判定に反映する。</summary>
+    public void ReloadSettings() { _profile = _settings.ToProfile().WithAudio(_settings.AudioReturn.GetValueOrDefault(Machine.Key)); _keeperReset = true; _powerDirty = _displayDirty = _audioDirty = _profileDirty = true; }
+
+    public Monitor(AppSettings settings)
     {
-        _settings = settings; _baseProfile = _profile = profile;
+        _settings = settings;
         using (var id = WindowsIdentity.GetCurrent()) _elevated = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         Boot = BootInfo.Detect();
         Machine = MachineInfo.Read();
-        _profile = profile.WithAudio(settings.AudioReturn.GetValueOrDefault(Machine.Key));
+        _profile = settings.ToProfile().WithAudio(settings.AudioReturn.GetValueOrDefault(Machine.Key));
         string dir = settings.MachineDir(Machine);
         Past = SessionStore.LoadPast(dir);
         // 同じ起動中の記録なら、落ちたのはツールだけで PC ではない
@@ -88,7 +91,7 @@ public sealed partial class Monitor : IDisposable
     public void SetAudioReturn(bool enabled, string device)
     {
         _settings.AudioReturn[Machine.Key] = new(enabled, device);
-        Profile = _baseProfile;
+        ReloadSettings();
     }
 
     private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -133,7 +136,7 @@ public sealed partial class Monitor : IDisposable
     private void Step(long tick, long now)
     {
         var p = _profile; var th = p.PerformanceThresholds; var s = Sample.Empty(now);
-        if (_profileDirty) { _profileDirty = false; Emit(_folder.Finish()); _gamePid = 0; _gameName = null; }
+        if (_profileDirty) { _profileDirty = false; Emit(_folder.Finish()); _gamePid = 0; _gameName = null; _load.Reset(); }
         _cpu.Read(ref s); _gpu?.Read(ref s);
         if (p.Network.Mode != NetworkMode.Off) { ReadNetwork(ref s); ReadQuality(ref s, p, tick); }
         else { _ping.Configure(false, null, ""); _etw.SetNetwork(false, false); _flow = default; }
@@ -142,13 +145,14 @@ public sealed partial class Monitor : IDisposable
         s.TopProcess = _proc.TopName; s.TopProcessCpu = _proc.TopCpu;
         s.GameCpu = _gamePid != 0 ? _proc.GameCpu : 0; s.GameReadMBps = _gamePid != 0 ? _proc.GameReadMBps : 0;
         ReadFrames(ref s, th);
+        double targetFps = Diagnosis.TargetFps(p, _state.Displays); JudgeLoad(s, targetFps, th);
         JudgeGpu(s, th); JudgeCpu(s, th); JudgeProcess(s);
         _prevFps = s.Fps;
         _samples.Add(s); Store.AddSample(s, Boot.BootId);
 
         if (tick % SlowEverySeconds == 0) _powerDirty = true;
         var st = _state;
-        if (_powerDirty) { _powerDirty = false; var w = PowerProvider.Read(); if (st.Power is { } old && old.ModeName != w.ModeName) Raise(EventKind.Settings, Level.Info, $"電源モードが「{old.ModeName}」から「{w.ModeName}」に変わりました", 0); st = st with { Power = w, GameMode = SettingsApplier.ReadGameMode(), SameUser = SettingsApplier.IsConsoleUser(), SettingsReverted = Applier.IsReverted(p, w) }; }
+        if (_powerDirty) { _powerDirty = false; var w = PowerProvider.Read(); if (st.Power is { } old && old.ModeName != w.ModeName) Raise(EventKind.Settings, Level.Info, $"電源モードが「{old.ModeName}」から「{w.ModeName}」に変わりました", 0); st = st with { Power = w, GameMode = SettingsApplier.ReadGameMode(), SameUser = SettingsApplier.IsConsoleUser(), SettingsReverted = Applier.IsReverted(w) }; }
         else if (st.Power is { } w0) { var b = PowerProvider.ReadBattery(); st = st with { Power = w0 with { OnAc = b.onAc, Discharging = b.discharging, BatteryPercent = b.percent, RateMw = b.rateMw } }; }
         if (_displayDirty) { _displayDirty = false; st = st with { Displays = DisplayProvider.Read(), Adapters = DisplayProvider.AdapterNames() }; }
         if (_audioDirty) { _audioDirty = false; var a = _audio.Read(); JudgeAudio(a, p); st = st with { Audio = a }; }
@@ -160,6 +164,7 @@ public sealed partial class Monitor : IDisposable
             AudioReturn = p.Audio.AutoReturnOutput ? _keeper.Status : null, AudioReturnProblem = _keeper.Stopped || p.Audio.PreferredOutputDeviceMatch.Length == 0,
             Now = s, GpuName = _gpu?.Name, GpuDriver = _gpu?.Driver ?? "", Network = p.Network.Mode == NetworkMode.Off ? NetworkState.None : _net.State, WifiDbm = _wifiDbm, Flow = _flow,
             Gateway = p.Network.Mode == NetworkMode.Active && _net.Gateway is not null ? _ping.Gateway : null, External = _ping.ExternalSet ? _ping.External : null, FrameError = _etw.Error, GameName = _gameName,
+            TargetFps = targetFps, LowFps = _load.LowFps, HighLoad = _load.Load,
             Recent = _events.LatestWhile(e => e.UnixMs >= since), StoreError = Store.LastError, DataOnSystemDrive = AppSettings.OnSystemDrive(Store.Directory),
         };
         if (Acks.Any) Acks.Update(Diagnosis.Evaluate(_state, p), now);
@@ -189,11 +194,14 @@ public sealed partial class Monitor : IDisposable
         return causes;
     }
 
-    public List<string> RunFix(string fixId)
+    public List<string> RunFix(string fixId) => Apply(fixId switch { Fix.PowerPlan => ApplyItem.Plan, Fix.PowerSaving => ApplyItem.Usb | ApplyItem.Pcie, Fix.GameMode => ApplyItem.GameMode, Fix.Audio => ApplyItem.Audio, _ => ApplyItem.None });
+
+    /// <summary>選んだ設定だけを適用する。</summary>
+    public List<string> Apply(ApplyItem items)
     {
         var p = _profile; var log = new List<string>();
-        if (fixId is Fix.PowerPlan or Fix.PowerSaving or Fix.GameMode or Fix.All) log.AddRange(Applier.Apply(p, fixId is Fix.PowerPlan or Fix.All, fixId is Fix.PowerSaving or Fix.All, fixId is Fix.GameMode or Fix.All));
-        if (fixId is Fix.Audio or Fix.All) log.AddRange(SettingsApplier.FixAudio(p, _audio.Read(), _lastGoodOut, _lastGoodIn));
+        if ((items & ~ApplyItem.Audio) != 0) log.AddRange(Applier.Apply(p, items));
+        if (items.HasFlag(ApplyItem.Audio)) log.AddRange(SettingsApplier.FixAudio(p, _audio.Read(), _lastGoodOut, _lastGoodIn));
         foreach (var l in log) Raise(EventKind.Settings, Level.Info, l, 0);
         RefreshAll();
         return log;
@@ -215,7 +223,7 @@ public sealed partial class Monitor : IDisposable
     public StationReport BuildReport()
     {
         var s = _state; var d = s.Displays.FirstOrDefault(x => x.Primary); var checks = Check();
-        return new(_settings.Station(Machine), Machine.Key, DateTime.Now, _profile.ProfileName, Diagnosis.Worst(checks), new()
+        return new(_settings.Station(Machine), Machine.Key, DateTime.Now, _profile.Summary, Diagnosis.Worst(checks), new()
         {
             ["CPU"] = Machine.Cpu, ["メモリ容量"] = $"{Machine.MemoryGB}GB（{Machine.MemorySticks}枚）", ["メモリ速度"] = $"{Machine.MemoryMTps}MT/s",
             ["GPU"] = s.GpuName ?? s.Adapters.FirstOrDefault() ?? "不明", ["GPUドライバー"] = s.GpuDriver.Length > 0 ? s.GpuDriver : "不明",
