@@ -110,6 +110,19 @@ Test("過去の起動の異常は参考、今回の起動の異常は異常", ()
     FaultHistory H(bool cur) => new([new(DateTime.Now, "GPUドライバー停止", "", cur)], DateTime.Now.AddDays(-30), true);
     Eq(Level.Info, L(Good() with { Faults = H(false) }, "過去の異常")); Eq(Level.Bad, L(Good() with { Faults = H(true) }, "過去の異常"));
 });
+Test("訂正済みのハードウェアエラーは参考、大量なら注意。重大なエラーは隠さない", () =>
+{
+    PastFault W(bool corrected, bool cur = true) => new(DateTime.Now, "ハードウェアエラー", "PCI Express（WHEA イベント 17）", cur, corrected);
+    Level F(params PastFault[] f) => L(Good() with { Faults = new(f, DateTime.Now.AddDays(-30), true) }, "過去の異常");
+    Eq(Level.Info, F(W(true))); Eq(Level.Info, F([.. Enumerable.Repeat(W(true), 99)])); Eq(Level.Warn, F([.. Enumerable.Repeat(W(true), 100)])); Eq(Level.Info, F([.. Enumerable.Repeat(W(true, false), 500)]));
+    Eq(Level.Bad, F(W(false))); Eq(Level.Bad, F([W(false), .. Enumerable.Repeat(W(true), 100)]));
+});
+Test("起動中に起きた異常を先頭に加え、訂正済みだけに上限をかける", () =>
+{
+    var t = DateTime.Now; PastFault F(int sec, bool c) => new(t.AddSeconds(sec), "k", "m", true, c);
+    var h = new FaultHistory([F(-10, false), .. Enumerable.Range(0, EventLogProvider.MaxCorrected).Select(i => F(-20 - i, true))], t.AddDays(-30), true).With([F(-2, true), F(-1, false)]);
+    Eq(EventLogProvider.MaxCorrected, h.Items.Count(f => f.Corrected)); Eq(2, h.Items.Count(f => !f.Corrected)); Eq(t.AddSeconds(-1), h.Items[0].LocalTime); Eq(t.AddSeconds(-2), h.Items[1].LocalTime);
+});
 Test("古い記録がなければ「異常なし」と言わない", () => Eq("記録なし", Diagnosis.Evaluate(Good() with { Faults = new([], DateTime.Now.AddMinutes(-5), true) }, profile).Single(r => r.Category == "過去の異常").Value));
 Test("有線 100Mbps は注意、未接続は参考", () => { Eq(Level.Warn, L(Good() with { Network = new(true, false, 100, false) }, "ネットワーク")); Eq(Level.Info, L(Good() with { Network = NetworkState.None }, "ネットワーク")); });
 
@@ -202,12 +215,31 @@ Test("読み込み中のカクつきは1行の参考にまとめ、プレイ中�
     var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
     void Run(int from, int to, Func<int, double> spike, Func<int, bool>? load = null) { for (int i = from; i < to; i++) o.AddRange(f.Step(t0 + i * 1000, true, load?.Invoke(i) ?? false, spike(i) is > 0 and var ms ? [(t0 + i * 1000 - 200, ms)] : [])); }
     Run(0, 100, i => i is >= 2 and < 14 ? 100 : 0); Eq(1, o.Count); Eq(Level.Info, o[0].Level); True(o[0].Message.Contains("計12回")); // 起動直後
-    o.Clear(); Run(100, 200, i => i is >= 110 and < 120 ? 60 : 0); Eq(2, o.Count); Eq(Level.Bad, o[0].Level); True(o[1].Message.Contains("計10回")); // プレイ中
+    o.Clear(); Run(100, 200, i => i is >= 110 and < 120 ? (i == 115 ? 80 : 60) : 0); Eq(3, o.Count); Eq(Level.Bad, o[0].Level); True(o[1].Message.Contains("計10回")); True(o[2].FindCause); Eq(t0 + 115_000 - 200, o[2].At); // プレイ中。原因は一番ひどい時刻で調べる
     o.Clear(); Run(200, 300, i => i == 250 ? 25 : 0); Eq(1, o.Count); Eq(Level.Warn, o[0].Level); // 単発
     o.Clear(); Run(300, 400, i => i is >= 310 and < 320 ? 200 : 0, i => i is >= 312 and < 318); Eq(1, o.Count); Eq(Level.Info, o[0].Level); // ローディング（負荷の計測が遅れて始まる）
-    o.Clear(); Run(400, 460, i => 40); True(o.Count == 1 && o[0].Level == Level.Bad, "続く低フレームは読み込み扱いにしない"); o = f.Finish(); Eq(1, o.Count); Eq(0, f.Finish().Count);
-    o.Clear(); f = new(33.3); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 1 && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
+    o.Clear(); Run(400, 460, i => 40); True(o.Count(x => !x.FindCause) == 1 && o[0].Level == Level.Bad, "続く低フレームは読み込み扱いにしない"); o = f.Finish(); Eq(1, o.Count(x => !x.FindCause)); Eq(0, f.Finish().Count);
+    o.Clear(); f = new(33.3); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 2 && o[1].FindCause && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
     True(SpikeFolder.LooksLoading(60, 0, 20)); True(!SpikeFolder.LooksLoading(60, 0, 90)); True(!SpikeFolder.LooksLoading(20, 5, 20)); True(SpikeFolder.LooksLoading(5, 200, 90));
+});
+Test("赤いカクつきが長く続いたら、収まる前に原因を調べる。同じ時刻は二度調べない", () =>
+{
+    var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
+    for (int i = 0; i < 300; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i is >= 40 and < 240 ? [(t0 + i * 1000, i == 60 ? 90 : 50)] : []));
+    Eq(1, o.Count(x => x.FindCause)); var c = o.FindIndex(x => x.FindCause); Eq(t0 + 60_000, o[c].At); True(c < o.FindIndex(x => x.Message.StartsWith("続いた")));
+});
+Test("カクつきの原因候補: 直前直後だけを見て、ゲーム自身と通信は除く", () =>
+{
+    long t = 1_800_000_000_000; Sample N(int sec) { var x = Sample.Empty(t + sec * 1000); x.GameCpu = 20; x.TopProcess = "Game.exe"; x.TopProcessCpu = 20; return x; }
+    var s = Enumerable.Range(-40, 45).Select(N).ToList(); LagEvent E(int sec, EventKind k, string m) => new(t + sec * 1000, k, Level.Warn, m, "", "");
+    string C(List<Sample> x, params LagEvent[] e) => string.Join(" / ", CauseFinder.ForSpike(x, e, t, "Game"));
+    PastFault H(int sec) => new(DateTimeOffset.FromUnixTimeMilliseconds(t + sec * 1000).LocalDateTime, "ハードウェアエラー", "PCI Express（WHEA イベント 17）", true, true);
+    var hw = CauseFinder.ForSpike(s, [], t, "Game", [H(-1), H(-2), H(-20)]); Eq(1, hw.Count); Eq("ハードウェアエラーの訂正が2件ありました: PCI Express（WHEA イベント 17）", hw[0]);
+    True(CauseFinder.Find(s, [], t, profile, faults: [H(-20)]).Any(x => x.Contains("訂正が1件")));
+    True(C(s).StartsWith("PC 側に目立った負荷はありません")); True(C([]).StartsWith("PC 側に"));
+    True(C(s, E(-20, EventKind.ProcessSpike, "遠い"), E(-1, EventKind.Receive, "通信"), E(-1, EventKind.ProcessSpike, "Game.exe が CPU を 21% 使用")).StartsWith("PC 側に")); Eq("Windows Update が CPU を 34% 使用", C(s, E(-2, EventKind.ProcessSpike, "Windows Update が CPU を 34% 使用")));
+    var y = s.ToList(); var z = y[39]; z.GameCpu = 45; z.GameReadMBps = 80; y[39] = z; string both = C(y); True(both.Contains("80MB/秒") && both.Contains("20% → 45%"), both);
+    y = s.ToList(); z = y[39]; z.TopProcess = "MsMpEng.exe"; z.TopProcessCpu = 15; y[39] = z; True(C(y).Contains("Windows Defender"));
 });
 Test("音声の自動復帰: 5秒待って戻し、繰り返したら止める", () =>
 {
@@ -367,20 +399,22 @@ if (args is ["--replay", var logFile])
 {
     foreach (bool useCpu in new[] { false, true })
     {
-        var f = new SpikeFolder(33.3); var rows = new List<SpikeFolder.Output>(); int before = 0;
+        var f = new SpikeFolder(33.3); var rows = new List<SpikeFolder.Output>(); int before = 0; var past = new List<Sample>(); var events = new List<LagEvent>();
         foreach (var line in File.ReadLines(logFile))
         {
             if (line.Contains("\"kind\":\"FrameSpike\"")) before++;
-            if (!line.StartsWith("{\"t\":\"s\"")) continue;
             var e = System.Text.Json.JsonDocument.Parse(line).RootElement;
+            if (line.StartsWith("{\"t\":\"event\"")) events.Add(new(e.GetProperty("at").GetInt64(), Enum.Parse<EventKind>(e.GetProperty("kind").GetString()!), Enum.Parse<Level>(e.GetProperty("level").GetString()!), e.GetProperty("msg").GetString()!, "", ""));
+            if (!line.StartsWith("{\"t\":\"s\"")) continue;
             float V(string n) => e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetSingle() : float.NaN;
+            past.Add(Sample.Empty(e.GetProperty("at").GetInt64()) with { CpuMaxCore = V("core"), Dpc = V("dpc"), Mem = V("mem"), DiskMs = V("disk"), GpuUtil = V("gpu"), GpuReasons = e.GetProperty("rsn").GetUInt32(), GameCpu = V("gcpu"), GameReadMBps = V("grd"), TopProcess = e.GetProperty("top").GetString(), TopProcessCpu = V("topc") });
             if (float.IsNaN(V("fps"))) { rows.AddRange(f.Finish()); continue; }
             // 古い記録にはゲーム単体の CPU がないため、PC 全体の値で代用する
             bool load = SpikeFolder.LooksLoading(e.TryGetProperty("gcpu", out _) ? V("gcpu") : useCpu ? V("cpu") : 0, V("grd"), V("gpu"));
             long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("ft") > 20 ? [(at - 500, V("ft"))] : []));
         }
         rows.AddRange(f.Finish()); Console.WriteLine($"代用={useCpu}: {before}行 → {rows.Count}行（うち参考 {rows.Count(r => r.Level == Level.Info)}）");
-        foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}");
+        foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}{(r.FindCause ? string.Join(" / ", CauseFinder.ForSpike(past, events, r.At, "Client-Win64-Shipping")) : "")}");
     }
 }
 
@@ -407,6 +441,9 @@ if (args.Contains("--system"))
     Test("固定キーの読み書き（同じ値）", () => { var f = WindowsSettings.ReadShortcutFlags()!; Console.WriteLine($"  固定キー {string.Join(",", f)}"); True(WindowsSettings.WriteShortcutFlags(f)); True(f.SequenceEqual(WindowsSettings.ReadShortcutFlags()!)); });
     Test("マウス加速の読み書き（同じ値）", () => { var m = WindowsSettings.ReadMouseParams()!; Console.WriteLine($"  マウス加速 {string.Join(",", m)}"); True(WindowsSettings.WriteMouseParams(m)); True(m.SequenceEqual(WindowsSettings.ReadMouseParams()!)); });
     Test("スリープの設定の読み取り", () => { var st = PowerProvider.ReadPlan(PowerProvider.GetActivePlan()); Console.WriteLine($"  {st} / {WindowsSettings.Read()}"); True(st.StaysAwake is not null); });
+    Test("過去の異常の読み取り", () => { var h = EventLogProvider.Read(DateTime.UtcNow.AddDays(-1)); Console.WriteLine($"  過去の異常 {h.Items.Count}件（訂正済み {h.Items.Count(f => f.Corrected)}件）"); True(h.Readable);
+        using var w = new FaultWatcher(DateTime.UtcNow.AddDays(-1), true); w.Start(); int n = 0; for (int i = 0; i < 30 && n < h.Items.Count; i++) { Thread.Sleep(100); n += w.Take()?.Count ?? 0; }
+        Console.WriteLine($"  通知で受け取った数 {n}件"); True(n >= h.Items.Count, "通知の受け取り"); });
     Test("ログオン中のユーザーの照合", () => True(SettingsApplier.IsConsoleUser()));
 }
 

@@ -130,7 +130,17 @@ public sealed partial class Monitor
         s.Loading = _folder.IsLoading(s.UnixMs);
     }
 
-    private void Emit(List<SpikeFolder.Output> list) { foreach (var o in list) Raise(EventKind.FrameSpike, o.Level, o.Message, 0, o.At); }
+    private void Emit(List<SpikeFolder.Output> list)
+    {
+        foreach (var o in list)
+            if (!o.FindCause) Raise(EventKind.FrameSpike, o.Level, o.Message, 0, o.At);
+            else
+            {
+                long from = o.At - 40_000; // 普段の負荷と比べる分も含める
+                var causes = CauseFinder.ForSpike(_samples.LatestWhile(x => x.UnixMs >= from), _events.LatestWhile(x => x.UnixMs >= from - 60_000), o.At, _gameName, _state.Faults.Items);
+                Raise(EventKind.Marker, Level.Info, o.Message + string.Join(" / ", causes), 0, o.At);
+            }
+    }
 
     private static readonly HighLoad[] HighLoadKinds = [HighLoad.Gpu, HighLoad.Cpu];
 
@@ -141,6 +151,16 @@ public sealed partial class Monitor
         if (started == HighLoad.None) return;
         var now = new SystemState { Now = s, TargetFps = targetFps };
         foreach (var k in HighLoadKinds) if ((started & k) != 0) Raise(EventKind.HighLoad, Level.Warn, Diagnosis.HighLoadText(now, k) + Diagnosis.FpsText(now), 60);
+    }
+
+    /// <summary>起動中に起きた、ハードウェアや GPU ドライバーの異常。</summary>
+    private void JudgeFaults()
+    {
+        if (_faultWatcher.Take() is not { } added) return;
+        _state = _state with { Faults = _state.Faults.With(added) };
+        foreach (var f in added.Where(f => f.CurrentBoot && !f.Corrected)) Raise(EventKind.Hardware, Level.Bad, $"{f.Kind}: {f.Message}", 10, new DateTimeOffset(f.LocalTime).ToUnixTimeMilliseconds(), f.Message);
+        // 訂正済みは大量に出ることがあるため、間引く。件数は健康診断に出る
+        if (added.Find(f => f.CurrentBoot && f.Corrected) is { } c) Raise(EventKind.Hardware, Level.Info, "ハードウェアエラーを自動で訂正: " + c.Message, 300, new DateTimeOffset(c.LocalTime).ToUnixTimeMilliseconds(), c.Message);
     }
 
     private void JudgeGpu(in Sample s, Profile.ThresholdSection th)
@@ -173,7 +193,7 @@ public sealed partial class Monitor
         if (_proc.TopIoMBps >= 100) Raise(EventKind.ProcessSpike, Level.Warn, $"{Friendly(_proc.TopIoName)} が大量に読み書き（{_proc.TopIoMBps:0}MB/秒）", 300, 0, _proc.TopIoName + "/io"); // 更新やダウンロードは長く続くため、間引く
     }
 
-    private static string Friendly(string? n) => n?.ToLowerInvariant() switch
+    internal static string Friendly(string? n) => n?.ToLowerInvariant() switch
     {
         "msmpeng.exe" => "Windows Defender のスキャン", "tiworker.exe" or "trustedinstaller.exe" or "wuauclt.exe" or "mousocoreworker.exe" => "Windows Update",
         "steam.exe" => "Steam（更新・ダウンロードの可能性）", "searchindexer.exe" => "Windows の検索インデックス", null => "不明なプロセス", _ => n!,

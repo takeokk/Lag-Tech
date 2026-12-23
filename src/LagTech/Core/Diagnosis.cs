@@ -213,15 +213,25 @@ public static class Diagnosis
         return slow || g.LossBad(p.Network.PacketLossWarnPercent) ? new(C, item, Level.Warn, v, advice) : new(C, item, Level.Ok, v);
     }
 
+    /// <summary>今回の起動で、訂正済みのエラーがこの数に達したら注意にする。公式の目安はなく、たまに出る程度では騒がないための値</summary>
+    private const int CorrectedWarnCount = 100;
+
     // 過去の起動で起きたことは今のラグとは分けて扱い、最大でも「参考」にとどめる
     private static void History(SystemState s, List<CheckResult> r)
     {
         const string C = "過去の異常";
-        var cur = s.Faults.Items.Where(f => f.CurrentBoot).ToList(); var old = s.Faults.Items.Where(f => !f.CurrentBoot).ToList();
+        var severe = s.Faults.Items.Where(f => !f.Corrected).ToList(); var corrected = s.Faults.Items.Where(f => f.Corrected).ToList();
+        var cur = severe.Where(f => f.CurrentBoot).ToList(); var old = severe.Where(f => !f.CurrentBoot).ToList();
         if (cur.Count > 0) r.Add(new(C, "今回の起動", Level.Bad, $"{cur[0].LocalTime:HH:mm} {cur[0].Kind} ほか計{cur.Count}件", cur[0].Message, EventAt: new DateTimeOffset(cur[0].LocalTime).ToUnixTimeMilliseconds()));
         if (old.Count > 0) r.Add(new(C, "過去の起動", Level.Info, $"{old[0].LocalTime:M/d HH:mm} {old[0].Kind}（14日間で{old.Count}件）", old[0].Message));
+        if (corrected.Count > 0)
+        {
+            int now = corrected.Count(f => f.CurrentBoot); bool many = now >= CorrectedWarnCount; var last = corrected[0];
+            r.Add(new(C, "訂正済みのエラー", many ? Level.Warn : Level.Info, $"今回{now}件 / 14日間で{corrected.Count}件{(corrected.Count >= EventLogProvider.MaxCorrected ? "以上" : "")}",
+                (many ? "回数が多めです。GPU などの差し込み、ドライバー、BIOS を確認してください。" : "増え続けなければ、対処は不要です。") + $"{last.Message} 最後は {last.LocalTime:M/d HH:mm}", EventAt: many ? new DateTimeOffset(last.LocalTime).ToUnixTimeMilliseconds() : 0));
+        }
         if (s.PreviousCrashed) r.Add(new(C, "前回の記録", Level.Info, "前回は異常終了", "イベント一覧の「過去の起動」で、落ちる直前の記録を見られます"));
-        if (cur.Count + old.Count == 0)
+        if (s.Faults.Items.Count == 0)
         {
             // 記録が短い（復元やログ消去の直後）ときに「異常なし」と言わない
             bool enough = s.Faults.Readable && s.Faults.OldestRecord is { } o && o < DateTime.Now.AddDays(-1);

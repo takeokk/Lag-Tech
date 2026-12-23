@@ -32,7 +32,7 @@ public sealed partial class Monitor : IDisposable
     private readonly Thread _thread;
     private readonly bool _elevated;
     private readonly bool _previousCrashed;
-    private readonly FaultHistory _faults;
+    private readonly FaultWatcher _faultWatcher;
     private volatile Profile _profile;
     private volatile SystemState _state;
     private volatile SettingsApplier _applier;
@@ -76,10 +76,10 @@ public sealed partial class Monitor : IDisposable
         RestoreDetected = RestoreGuard.CheckAndMark(dir, Boot.BootId);
         Store = new(dir, Boot.BootId, SessionId, settings.Station(Machine), Application.ProductVersion);
         _applier = new(dir, RestoreGuard.LocalDir);
-        _faults = EventLogProvider.Read(Boot.StartedUtc);
-        _state = new SystemState { Elevated = _elevated, Now = Sample.Empty(NowMs()), Faults = _faults, PreviousCrashed = _previousCrashed, RestoreDetected = RestoreDetected };
+        _faultWatcher = new(Boot.StartedUtc);
+        _state = new SystemState { Elevated = _elevated, Now = Sample.Empty(NowMs()), Faults = EventLogProvider.Read(Boot.StartedUtc), PreviousCrashed = _previousCrashed, RestoreDetected = RestoreDetected };
         _audio.Changed += () => _audioDirty = true;
-        _etw.Start();
+        _etw.Start(); _faultWatcher.Start();
         _thread = new Thread(Run) { IsBackground = true, Name = "LagTech.Monitor", Priority = ThreadPriority.BelowNormal };
         _thread.Start();
     }
@@ -140,7 +140,7 @@ public sealed partial class Monitor : IDisposable
         _cpu.Read(ref s); _gpu?.Read(ref s);
         if (p.Network.Mode != NetworkMode.Off) { ReadNetwork(ref s); ReadQuality(ref s, p, tick); }
         else { _ping.Configure(false, null, ""); _etw.SetNetwork(false, false); _flow = default; }
-        ReadBattery(ref s);
+        ReadBattery(ref s); JudgeFaults();
         if (tick % 2 == 0) { _proc.Read(_gamePid); FindGame(p); }
         s.TopProcess = _proc.TopName; s.TopProcessCpu = _proc.TopCpu;
         s.GameCpu = _gamePid != 0 ? _proc.GameCpu : 0; s.GameReadMBps = _gamePid != 0 ? _proc.GameReadMBps : 0;
@@ -189,7 +189,7 @@ public sealed partial class Monitor : IDisposable
         Raise(EventKind.Marker, Level.Warn, "「今ラグった」", 0, at);
         await Task.Delay(TimeSpan.FromSeconds(31)).ConfigureAwait(false);
         if (Volatile.Read(ref _disposed) != 0) return [];
-        var causes = CauseFinder.Find(_samples.Latest(), _events.Latest(), at, _profile);
+        var causes = CauseFinder.Find(_samples.Latest(), _events.Latest(), at, _profile, faults: _state.Faults.Items);
         Raise(EventKind.Marker, Level.Info, $"{DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime:HH:mm:ss} のラグの原因候補: " + string.Join(" / ", causes), 0);
         return causes;
     }
@@ -256,6 +256,6 @@ public sealed partial class Monitor : IDisposable
         if (!_thread.Join(5000)) { _etw.Dispose(); Store.Dispose(); return; } // 計測中のものを解放すると異常終了するため、残りはプロセスの終了に任せる
         Emit(_folder.Finish());
         _stop.Dispose();
-        _etw.Dispose(); _ping.Dispose(); _wifi.Dispose(); _audio.Dispose(); _net.Dispose(); _gpu?.Dispose(); _cpu.Dispose(); _proc.Dispose(); Store.Dispose();
+        _etw.Dispose(); _faultWatcher.Dispose(); _ping.Dispose(); _wifi.Dispose(); _audio.Dispose(); _net.Dispose(); _gpu?.Dispose(); _cpu.Dispose(); _proc.Dispose(); Store.Dispose();
     }
 }
