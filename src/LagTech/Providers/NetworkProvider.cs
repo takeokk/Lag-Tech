@@ -14,7 +14,7 @@ public sealed unsafe class NetworkProvider : IDisposable
     /// <summary>ping の宛先にだけ使う。表示や保存はしない。</summary>
     internal System.Net.IPAddress? Gateway { get; private set; }
     private int _index = -1; private bool _wifi, _vpn;
-    private long _in, _out, _err; private long _tick;
+    private long _in, _out, _err, _dis; private long _tick;
     private volatile bool _dirty = true;
     public NetworkState State { get; private set; } = NetworkState.None;
 
@@ -59,15 +59,15 @@ public sealed unsafe class NetworkProvider : IDisposable
         *(uint*)(r + 8) = (uint)_index;
         if (GetIfEntry2(r) != 0) { _dirty = true; State = NetworkState.None; return; }
         bool up = *(int*)(r + 1156) == 1;
-        long i = *(long*)(r + 1208), o = *(long*)(r + 1280), e = *(long*)(r + 1232) + *(long*)(r + 1240) + *(long*)(r + 1304) + *(long*)(r + 1312);
+        long i = *(long*)(r + 1208), o = *(long*)(r + 1280), e = *(long*)(r + 1240) + *(long*)(r + 1312), d = *(long*)(r + 1232) + *(long*)(r + 1304);
         long now = Environment.TickCount64;
         if (_tick != 0 && now > _tick)
         {
             double sec = (now - _tick) / 1000.0;
             s.NetInMbps = (float)((i - _in) * 8 / 1e6 / sec); s.NetOutMbps = (float)((o - _out) * 8 / 1e6 / sec);
-            s.NetErrors = Math.Max(0, e - _err);
+            s.NetErrors = Math.Max(0, e - _err); s.NetDiscards = Math.Max(0, d - _dis);
         }
-        _in = i; _out = o; _err = e; _tick = now;
+        _in = i; _out = o; _err = e; _dis = d; _tick = now;
         State = new(up, _wifi, *(ulong*)(r + 1200) / 1e6, _vpn);
     }
 

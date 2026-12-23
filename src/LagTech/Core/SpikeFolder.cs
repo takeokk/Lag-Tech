@@ -6,16 +6,16 @@ namespace LagTech.Core;
 /// </summary>
 public sealed class SpikeFolder(double critMs)
 {
-    /// <param name="FindCause">At の時刻の原因候補を調べ、Message の後ろに付ける</param>
-    public readonly record struct Output(long At, Level Level, string Message, bool FindCause = false);
+    /// <param name="CauseTimes">原因候補を調べる時刻（ひどい順）。結果を Message の後ろに付ける。null なら調べない</param>
+    public readonly record struct Output(long At, Level Level, string Message, long[]? CauseTimes = null) { public bool FindCause => CauseTimes is not null; }
 
     // 負荷の計測は2秒おきなので、カクつきの判定を少し遅らせ、前後の負荷を見てから決める
     private const long DelayMs = 3000, BeforeMs = 5000, AfterMs = 3000;
     // 性能の低いPCでは対戦中も CPU が高いままになる。3分のうち2分を超えて続くなら、読み込みではなく普段の状態とみなす
     private const long LoadWindowMs = 180_000; private const int MaxLoadSeconds = 120;
-    private const long StartupMs = 30_000, PlayGapMs = 10_000, LoadGapMs = 30_000, CauseAfterMs = 60_000;
+    private const long StartupMs = 30_000, PlayGapMs = 10_000, LoadGapMs = 30_000, CauseAfterMs = 60_000; private const int MaxCauses = 60;
 
-    private sealed class Group { public bool Loading; public long Start, Last; public int Count, Seconds; public double Max; public long WorstAt, CauseAt; }
+    private sealed class Group { public bool Loading; public long Start, Last; public int Count, Seconds; public double Max; public readonly List<(long at, double ms)> Reds = []; public int RedCount, Asked; }
     private readonly Queue<(long at, int count, double max)> _waiting = [];
     private readonly List<long> _loadAt = [];
     private long _firstFrame; private Group? _group;
@@ -56,7 +56,7 @@ public sealed class SpikeFolder(double critMs)
         _loadAt.RemoveAll(t => t < now - LoadWindowMs);
         if (batch is { } b) _waiting.Enqueue(b);
         while (_waiting.TryPeek(out var w) && now - w.at >= DelayMs) { _waiting.Dequeue(); Add(w, r); }
-        if (_group is { CauseAt: 0 } c && now - c.Start >= CauseAfterMs) AskCause(c, r); // 長く続くときは、収まるのを待たない
+        if (_group is { Asked: 0 } c && now - c.Start >= CauseAfterMs) AskCause(c, r); // 長く続くときは、収まるのを待たない
         if (_group is { } g && now - g.Last > (g.Loading ? LoadGapMs : PlayGapMs) + DelayMs) Close(r);
     }
 
@@ -83,7 +83,10 @@ public sealed class SpikeFolder(double critMs)
             if (!loading) r.Add(new(w.at, LevelOf(w.max), $"カクつき 最大 {w.max:0.0}ms（{w.count}回）"));
         }
         _group.Last = Math.Max(_group.Last, w.at); _group.Count += w.count; _group.Seconds++;
-        if (w.max > _group.Max) { _group.Max = w.max; _group.WorstAt = w.at; }
+        _group.Max = Math.Max(_group.Max, w.max);
+        if (LevelOf(w.max) != Level.Bad) return;
+        _group.RedCount++; _group.Reds.Add((w.at, w.max));
+        if (_group.Reds.Count > MaxCauses) _group.Reds.Remove(_group.Reds.MinBy(x => x.ms));
     }
 
     private void Close(List<Output> r)
@@ -96,12 +99,14 @@ public sealed class SpikeFolder(double critMs)
         AskCause(g, r);
     }
 
-    /// <summary>「異常」のカクつきなら、一番ひどかった時刻の原因を調べるよう頼む。同じ時刻は二度調べない。</summary>
+    /// <summary>「異常」のカクつきが起きた時刻すべての原因を調べるよう頼む。前に調べてから増えていなければ、二度は調べない。</summary>
     private void AskCause(Group g, List<Output> r)
     {
-        if (g.Loading || LevelOf(g.Max) != Level.Bad || g.CauseAt == g.WorstAt) return;
-        g.CauseAt = g.WorstAt;
-        r.Add(new(g.WorstAt, Level.Info, $"{Time(g.WorstAt)} のカクつき（{g.Max:0.0}ms）の原因候補: ", true));
+        if (g.Loading || g.Asked == g.RedCount) return;
+        g.Asked = g.RedCount;
+        long from = g.Reds.Min(x => x.at), to = g.Reds.Max(x => x.at); var times = g.Reds.OrderByDescending(x => x.ms).Select(x => x.at).ToArray();
+        string span = to - from < 1000 ? Time(from) : $"{Time(from)}〜{Time(to)}";
+        r.Add(new(times[0], Level.Info, $"{span} の{(times.Length > 1 ? "赤い" : "")}カクつき（{(times.Length > 1 ? "最大 " : "")}{g.Max:0.0}ms）の原因候補: ", times));
     }
 
     private Level LevelOf(double ms) => ms > CritMs ? Level.Bad : Level.Warn;

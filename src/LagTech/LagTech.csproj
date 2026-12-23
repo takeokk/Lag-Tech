@@ -10,7 +10,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>LagTech</AssemblyName>
     <RootNamespace>LagTech</RootNamespace>
-    <Version>0.6.6</Version>
+    <Version>0.6.7</Version>
     <Product>Lag-Tech</Product>
     <AssemblyTitle>Lag-Tech PC ラグ診断ツール</AssemblyTitle>
     <SatelliteResourceLanguages>ja</SatelliteResourceLanguages>

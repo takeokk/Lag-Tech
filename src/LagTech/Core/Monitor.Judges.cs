@@ -8,14 +8,17 @@ namespace LagTech.Core;
 // 毎秒の計測値から異常を見つけ、イベントとして記録する部分
 public sealed partial class Monitor
 {
+    private readonly NetErrorWatch _netErrors = new();
+
     private void ReadNetwork(ref Sample s)
     {
         var before = _net.State; _net.Read(ref s); var n = _net.State;
         if (before.Connected && !n.Connected) Raise(EventKind.Network, Level.Warn, "ネットワークが切断されました", 5);
         else if (!before.Connected && n.Connected && _samples.Count > 0) Raise(EventKind.Network, Level.Info, $"ネットワークに接続しました（{n.LinkMbps:0}Mbps）", 5);
         else if (!n.Wifi && !before.Wifi && before.LinkMbps > 0 && n.LinkMbps > 0 && n.LinkMbps < before.LinkMbps) Raise(EventKind.Network, Level.Warn, $"リンク速度が低下しました（{before.LinkMbps:0}→{n.LinkMbps:0}Mbps）", 5);
-        // Wi-Fi では破棄が日常的に起きるため、有線だけを対象にする
-        if (!n.Wifi && s.NetErrors >= 10) Raise(EventKind.Network, Level.Warn, $"通信エラー・破棄が増えています（{s.NetErrors}件/秒）", 60);
+        var (errors, discards) = _netErrors.Step(s.UnixMs, n.Connected && !n.Wifi, s.NetErrors, s.NetDiscards);
+        if (errors is not null) Raise(EventKind.Network, Level.Warn, errors, 300, 0, "errors");
+        if (discards is not null) Raise(EventKind.Network, Level.Warn, discards, 300, 0, "discards");
     }
 
     /// <summary>Wi-Fi 電波、ping、ゲームの受信、帯域の占有。ping は Active のときだけ送る。</summary>
@@ -133,11 +136,11 @@ public sealed partial class Monitor
     private void Emit(List<SpikeFolder.Output> list)
     {
         foreach (var o in list)
-            if (!o.FindCause) Raise(EventKind.FrameSpike, o.Level, o.Message, 0, o.At);
+            if (o.CauseTimes is not { } times) Raise(EventKind.FrameSpike, o.Level, o.Message, 0, o.At);
             else
             {
-                long from = o.At - 40_000; // 普段の負荷と比べる分も含める
-                var causes = CauseFinder.ForSpike(_samples.LatestWhile(x => x.UnixMs >= from), _events.LatestWhile(x => x.UnixMs >= from - 60_000), o.At, _gameName, _state.Faults.Items);
+                long from = times.Min() - 40_000; // 普段の負荷と比べる分も含める
+                var causes = CauseFinder.ForSpikes(_samples.LatestWhile(x => x.UnixMs >= from), _events.LatestWhile(x => x.UnixMs >= from - 60_000), times, _gameName, _state.Faults.Items);
                 Raise(EventKind.Marker, Level.Info, o.Message + string.Join(" / ", causes), 0, o.At);
             }
     }

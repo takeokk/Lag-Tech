@@ -192,6 +192,24 @@ Test("ping の集計: 1回の損失では騒がず、無応答の機器を異常
     True(PingStats.From([.. Enumerable.Repeat(10f, 30), N, N]).LossBad(1)); True(!PingStats.From(Enumerable.Repeat(N, 60).ToList()).LossBad(1)); Eq(10f, PingStats.From([10, 20, 10, 20]).JitterMs);
     Eq(Level.Info, L(Good() with { Gateway = PingStats.From(Enumerable.Repeat(N, 60).ToList()) }, "ネットワーク")); Eq(Level.Warn, L(Good() with { Gateway = PingStats.From(Enumerable.Repeat(40f, 60).ToList()) }, "ネットワーク"));
 });
+Test("通信エラーと破棄は、有線で直近1分のうち何秒起きたかで知らせる", () =>
+{
+    // (秒, エラー, 破棄) を順に渡し、最初に知らせた秒を返す
+    (int err, int dis) Run(bool wired, params (int sec, long e, long d)[] x)
+    {
+        var w = new NetErrorWatch(); int err = -1, dis = -1; var at = x.ToDictionary(v => v.sec);
+        for (int i = 0; i < 200; i++) { at.TryGetValue(i, out var v); var (a, b) = w.Step(i * 1000L, wired, v.e, v.d); if (a is not null && err < 0) err = i; if (b is not null && dis < 0) dis = i; }
+        return (err, dis);
+    }
+    Eq((-1, -1), Run(true, (10, 0, 246)));                                             // 一瞬の破棄では知らせない
+    Eq((50, -1), Run(true, (10, 1, 0), (30, 2, 0), (50, 1, 0)));                       // 途切れ途切れのエラーは拾う
+    Eq((-1, -1), Run(true, (10, 1, 0), (50, 1, 0), (90, 1, 0), (130, 1, 0)));          // 1分に収まらなければ知らせない
+    Eq((-1, 50), Run(true, (10, 0, 10), (20, 0, 10), (30, 0, 10), (40, 0, 10), (50, 0, 10)));
+    Eq((-1, -1), Run(true, (10, 0, 9), (20, 0, 9), (30, 0, 9), (40, 0, 9), (50, 0, 9)));
+    Eq((-1, -1), Run(false, (10, 50, 50), (11, 50, 50), (12, 50, 50), (13, 50, 50), (14, 50, 50)));
+    var n = new NetErrorWatch(); n.Step(0, true, 1, 0); n.Step(1000, true, 1, 0); n.Step(2000, false, 0, 0); True(n.Step(3000, true, 1, 0).Errors is null); // 抜き差しで数え直す
+    n.Step(4000, true, 1, 0); True(n.Step(5000, true, 4, 0).Errors!.Contains("3秒、計6件"));
+});
 Test("原因の場所を手前から絞り込む", () =>
 {
     Sample S(float gw = 2, float ext = 20, float gap = 0) => Sample.Empty(0) with { GatewayMs = gw, ExternalMs = ext, UdpGapMs = gap };
@@ -222,11 +240,14 @@ Test("読み込み中のカクつきは1行の参考にまとめ、プレイ中�
     o.Clear(); f = new(33.3); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 2 && o[1].FindCause && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
     True(SpikeFolder.LooksLoading(60, 0, 20)); True(!SpikeFolder.LooksLoading(60, 0, 90)); True(!SpikeFolder.LooksLoading(20, 5, 20)); True(SpikeFolder.LooksLoading(5, 200, 90));
 });
-Test("赤いカクつきが長く続いたら、収まる前に原因を調べる。同じ時刻は二度調べない", () =>
+Test("赤いカクつきが長く続いたら、収まる前にも原因を調べる。増えていなければ二度は調べない", () =>
 {
     var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
     for (int i = 0; i < 300; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i is >= 40 and < 240 ? [(t0 + i * 1000, i == 60 ? 90 : 50)] : []));
-    Eq(1, o.Count(x => x.FindCause)); var c = o.FindIndex(x => x.FindCause); Eq(t0 + 60_000, o[c].At); True(c < o.FindIndex(x => x.Message.StartsWith("続いた")));
+    Eq(2, o.Count(x => x.FindCause)); var c = o.FindIndex(x => x.FindCause); Eq(t0 + 60_000, o[c].At); True(c < o.FindIndex(x => x.Message.StartsWith("続いた")));
+    var last = o.Last(x => x.FindCause); Eq(t0 + 60_000, last.CauseTimes![0]); Eq(60, last.CauseTimes.Length); True(last.Message.Contains("〜") && last.Message.Contains("最大 90.0ms"), last.Message);
+    o.Clear(); f = new(33.3); for (int i = 0; i < 90; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i == 40 ? [(t0 + 40_000, 50)] : i is > 40 and < 48 ? [(t0 + i * 1000, 28)] : []));
+    Eq(1, o.Count(x => x.FindCause)); Eq(1, o.Single(x => x.FindCause).CauseTimes!.Length); // 黄色は調べない
 });
 Test("カクつきの原因候補: 直前直後だけを見て、ゲーム自身と通信は除く", () =>
 {
@@ -240,6 +261,10 @@ Test("カクつきの原因候補: 直前直後だけを見て、ゲーム自身
     True(C(s, E(-20, EventKind.ProcessSpike, "遠い"), E(-1, EventKind.Receive, "通信"), E(-1, EventKind.ProcessSpike, "Game.exe が CPU を 21% 使用")).StartsWith("PC 側に")); Eq("Windows Update が CPU を 34% 使用", C(s, E(-2, EventKind.ProcessSpike, "Windows Update が CPU を 34% 使用")));
     var y = s.ToList(); var z = y[39]; z.GameCpu = 45; z.GameReadMBps = 80; y[39] = z; string both = C(y); True(both.Contains("80MB/秒") && both.Contains("20% → 45%"), both);
     y = s.ToList(); z = y[39]; z.TopProcess = "MsMpEng.exe"; z.TopProcessCpu = 15; y[39] = z; True(C(y).Contains("Windows Defender"));
+    // 続いたカクつき: まとめて、何か所に当てはまるかを付ける
+    y = s.ToList(); z = y[39]; z.GameReadMBps = 80; y[39] = z; z = y[20]; z.GameReadMBps = 25; y[20] = z; string[] M(params int[] sec) => [.. CauseFinder.ForSpikes(y, [], sec.Select(x => t + x * 1000L).ToArray(), "Game")];
+    var m = M(0, -20, -10); Eq(2, m.Length); True(m[0].Contains("80MB/秒") && m[0].EndsWith("［3か所中2か所］"), m[0]); Eq("残り1か所は、PC 側に目立った負荷はありません", m[1]);
+    Eq(1, M(-10, -12).Length); True(M(-10, -12)[0].StartsWith("PC 側に")); True(!M(0)[0].Contains("か所"));
 });
 Test("音声の自動復帰: 5秒待って戻し、繰り返したら止める", () =>
 {
@@ -411,10 +436,10 @@ if (args is ["--replay", var logFile])
             if (float.IsNaN(V("fps"))) { rows.AddRange(f.Finish()); continue; }
             // 古い記録にはゲーム単体の CPU がないため、PC 全体の値で代用する
             bool load = SpikeFolder.LooksLoading(e.TryGetProperty("gcpu", out _) ? V("gcpu") : useCpu ? V("cpu") : 0, V("grd"), V("gpu"));
-            long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("ft") > 20 ? [(at - 500, V("ft"))] : []));
+            long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("spk") > 0 ? Enumerable.Repeat((at - 500, (double)V("ft")), (int)V("spk")).ToList() : []));
         }
         rows.AddRange(f.Finish()); Console.WriteLine($"代用={useCpu}: {before}行 → {rows.Count}行（うち参考 {rows.Count(r => r.Level == Level.Info)}）");
-        foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}{(r.FindCause ? string.Join(" / ", CauseFinder.ForSpike(past, events, r.At, "Client-Win64-Shipping")) : "")}");
+        foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}{(r.FindCause ? string.Join(" / ", CauseFinder.ForSpikes(past, events, r.CauseTimes!, "Client-Win64-Shipping")) : "")}");
     }
 }
 

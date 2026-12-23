@@ -21,7 +21,7 @@ public struct Sample
     public float GameCpu, GameReadMBps;
     public bool OnBattery, Discharging;
     public float NetInMbps, NetOutMbps;
-    public long NetErrors;
+    public long NetErrors, NetDiscards;
     public float WifiDbm, GatewayMs, ExternalMs, UdpGapMs;
     public bool GatewayLost, ExternalLost;
     public int UdpPackets;

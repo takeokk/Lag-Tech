@@ -1,10 +1,12 @@
 using LagTech.Profiles;
 using LagTech.Providers;
 
+using System.Text.RegularExpressions;
+
 namespace LagTech.Core;
 
 /// <summary>「今ラグった」の前後のデータから原因候補を並べる。断定はしない。</summary>
-public static class CauseFinder
+public static partial class CauseFinder
 {
     public static List<string> Find(IReadOnlyList<Sample> samples, IReadOnlyList<LagEvent> events, long atMs, Profile profile, long windowMs = 30_000, IReadOnlyList<PastFault>? faults = null)
     {
@@ -44,6 +46,25 @@ public static class CauseFinder
     }
 
     private const long SpikeBeforeMs = 5000, SpikeAfterMs = 3000, UsualMs = 30_000;
+    private const float ReadMBps = 20; // 記録では、赤いカクつきの前後の6割以上、普段の3割ほどがこれを超える
+    private const string NoLoad = "PC 側に目立った負荷はありません";
+
+    [GeneratedRegex(@"[\d.]+")] private static partial Regex Numbers();
+
+    /// <summary>続いた赤いカクつきをすべて調べ、同じ原因は1つにまとめて、何か所に当てはまるかを付ける。</summary>
+    /// <param name="times">ひどい順の時刻。文中の数値は、当てはまるうち一番ひどかった所のもの</param>
+    public static List<string> ForSpikes(IReadOnlyList<Sample> samples, IReadOnlyList<LagEvent> events, IReadOnlyList<long> times, string? game, IReadOnlyList<PastFault>? faults = null)
+    {
+        var each = times.Select(t => ForSpike(samples, events, t, game, faults)).ToList();
+        if (each.Count == 1) return each[0];
+        int none = each.Count(x => x[0].StartsWith(NoLoad, StringComparison.Ordinal));
+        if (none == each.Count) return each[0];
+        var r = each.Where(x => !x[0].StartsWith(NoLoad, StringComparison.Ordinal)).SelectMany(x => x.DistinctBy(Key)).GroupBy(Key)
+            .OrderByDescending(g => g.Count()).Select(g => $"{g.First()}［{each.Count}か所中{g.Count()}か所］").ToList();
+        if (none > 0) r.Add($"残り{none}か所は、{NoLoad}");
+        return r;
+        static string Key(string text) => Numbers().Replace(text, "");
+    }
 
     /// <summary>
     /// 1つのカクつきの原因候補。押した時刻がずれる「今ラグった」と違い、起きた時刻が分かっているので、直前と直後だけを見る。
@@ -72,11 +93,11 @@ public static class CauseFinder
         if (s.Count > 0)
         {
             float read = s.Max(x => x.GameReadMBps), cpu = s.Max(x => x.GameCpu);
-            if (read >= 30) r.Add($"ゲームがデータを読み込んでいました（{read:0}MB/秒）");
+            if (read >= ReadMBps) r.Add($"場面の切り替わり・読み込みの可能性（ゲームが {read:0}MB/秒 で読み込み）");
             var usual = samples.Where(x => x.UnixMs < atMs - SpikeBeforeMs && x.UnixMs >= atMs - SpikeBeforeMs - UsualMs).ToList();
             if (usual.Count >= 10 && usual.Average(x => x.GameCpu) is var normal && cpu >= normal + 10 && cpu >= normal * 1.5) r.Add($"ゲーム自身の処理が急に増えていました（CPU {normal:0}% → {cpu:0}%）");
         }
-        if (r.Count == 0) r.Add("PC 側に目立った負荷はありません。ゲーム側の処理の可能性があります");
+        if (r.Count == 0) r.Add(NoLoad + "。ゲーム側の処理の可能性があります");
         return r;
     }
 }
