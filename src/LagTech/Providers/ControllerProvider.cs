@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 
 namespace LagTech.Providers;
 
-public sealed record ControllerInfo(string Name, int Vid, int Pid, string Connection, string Mode, bool Virtual, string Path)
+/// <param name="Port">挿した USB ポート。分からないとき（Bluetooth など）は空</param>
+public sealed record ControllerInfo(string Name, int Vid, int Pid, string Connection, string Mode, bool Virtual, string Path, string Port = "")
 {
     public string IdText => $"{Vid:X4}:{Pid:X4}";
 }
@@ -37,7 +38,7 @@ public static unsafe partial class ControllerProvider
                 int vid = *(int*)(info + 8), pid = *(int*)(info + 12); ushort page = *(ushort*)(info + 20), usage = *(ushort*)(info + 22);
                 if (page != 1 || usage is not (4 or 5 or 8)) continue;
                 if (ReadDevicePath(p[i].Handle, buf) is not { } path) continue;
-                list.Add(new(ProductName(path) ?? KnownName(vid, pid) ?? "ゲームコントローラー", vid, pid, ConnectionOf(path), ModeOf(path, vid, pid), IsVirtual(path), path));
+                list.Add(new(ProductName(path) ?? KnownName(vid, pid) ?? "ゲームコントローラー", vid, pid, ConnectionOf(path), ModeOf(path, vid, pid), IsVirtual(path), path, PortOf(path)));
             }
         }
         return list;
@@ -51,7 +52,7 @@ public static unsafe partial class ControllerProvider
         if (!m.Success) return;
         int vid = Convert.ToInt32(m.Groups[1].Value, 16), pid = Convert.ToInt32(m.Groups[2].Value, 16);
         if (list.Any(c => c.Mode == "Keyboard" && c.Vid == vid && c.Pid == pid)) return;
-        list.Add(new(ProductName(path) ?? "キーボード", vid, pid, ConnectionOf(path), "Keyboard", false, path));
+        list.Add(new(ProductName(path) ?? "キーボード", vid, pid, ConnectionOf(path), "Keyboard", false, path, PortOf(path)));
     }
 
     private static string? ReadDevicePath(nint h, char* buf)
@@ -97,11 +98,41 @@ public static unsafe partial class ControllerProvider
         finally { CloseHandle(h); }
     }
 
+    /// <summary>挿した USB ポート。親をたどり、場所の情報を持つ機器を探す。</summary>
+    private static string PortOf(string path)
+    {
+        if (ConnectionOf(path) != "USB" || !TryLocateDevNode(path, out uint node)) return "";
+        var key = new DEVPROPKEY { Fmt = new("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 37 }; // DEVPKEY_Device_LocationPaths
+        char* buf = stackalloc char[1024];
+        for (int i = 0; i < 6; i++)
+        {
+            uint size = 2046;
+            if (CM_Get_DevNode_PropertyW(node, in key, out _, buf, ref size, 0) == 0 && size > 2)
+            {
+                buf[size / 2] = '\0'; // 複数の表記が並ぶ。最初のものを使う
+                if (PortLabel(new string(buf)) is { Length: > 0 } label) return label;
+            }
+            if (CM_Get_Parent(out node, node, 0) != 0) break;
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// 例: PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(2) → 「3-2（1400）」。ハブを通すと数字が増える。
+    /// かっこの中は USB コントローラーの場所で、同じ番号のポートを区別するために付ける。本体に印刷された番号とは一致しない。
+    /// </summary>
+    internal static string PortLabel(string location)
+    {
+        var parts = location.Split('#');
+        string Join(string head, char by) => string.Join(by, parts.Where(p => p.StartsWith(head, StringComparison.Ordinal) && p.EndsWith(')')).Select(p => p[head.Length..^1]));
+        string port = Join("USB(", '-'), bus = Join("PCI(", '.');
+        return port.Length == 0 || bus.Length == 0 ? port : $"{port}（{bus}）";
+    }
+
     /// <summary>親をたどり、実際のバス（PCI 等）より先にソフトウェア由来の ROOT\ に着けば仮想コントローラー。</summary>
     private static bool IsVirtual(string path)
     {
-        var parts = path.Replace(@"\\?\", "").Split('#');
-        if (parts.Length < 3 || CM_Locate_DevNodeW(out uint node, $@"{parts[0]}\{parts[1]}\{parts[2]}", 0) != 0) return false;
+        if (!TryLocateDevNode(path, out uint node)) return false;
         char* id = stackalloc char[256];
         for (int i = 0; i < 12 && CM_Get_Parent(out uint parent, node, 0) == 0; i++, node = parent)
         {
@@ -113,11 +144,20 @@ public static unsafe partial class ControllerProvider
         return false;
     }
 
+    private static bool TryLocateDevNode(string path, out uint node)
+    {
+        node = 0;
+        var parts = path.Replace(@"\\?\", "").Split('#');
+        return parts.Length >= 3 && CM_Locate_DevNodeW(out node, $@"{parts[0]}\{parts[1]}\{parts[2]}", 0) == 0;
+    }
+
     [DllImport("user32")] private static extern uint GetRawInputDeviceList(RIDL* l, ref uint n, uint size);
     [DllImport("user32")] private static extern uint GetRawInputDeviceInfoW(nint h, uint cmd, void* d, ref uint size);
     [DllImport("hid")] private static extern bool HidD_GetProductString(nint h, void* b, uint n);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern nint CreateFileW(string p, uint a, uint s, nint sec, uint c, uint f, nint t);
     [DllImport("kernel32")] private static extern bool CloseHandle(nint h);
+    [StructLayout(LayoutKind.Sequential)] private struct DEVPROPKEY { public Guid Fmt; public uint Pid; }
+    [DllImport("cfgmgr32")] private static extern int CM_Get_DevNode_PropertyW(uint n, in DEVPROPKEY key, out uint type, void* buf, ref uint size, uint f);
     [DllImport("cfgmgr32", CharSet = CharSet.Unicode)] private static extern int CM_Locate_DevNodeW(out uint n, string id, uint f);
     [DllImport("cfgmgr32")] private static extern int CM_Get_Parent(out uint p, uint n, uint f);
     [DllImport("cfgmgr32")] private static extern int CM_Get_Device_IDW(uint n, char* b, uint len, uint f);

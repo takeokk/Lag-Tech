@@ -5,7 +5,10 @@ using System.Text.Json;
 
 namespace LagTech.Core;
 
-public sealed record PastSession(string File, string BootId, string SessionId, DateTime StartedUtc, bool CleanExit, IReadOnlyList<LagEvent> Events);
+public sealed record PastSession(string File, string BootId, string SessionId, DateTime StartedUtc, bool CleanExit, IReadOnlyList<LagEvent> Events, LastSample? Last = null);
+
+/// <summary>記録の最後の計測値。取れていない項目は NaN。</summary>
+public sealed record LastSample(DateTime LocalTime, float GpuTemp, float GpuPower);
 
 /// <summary>
 /// 履歴を JSONL で追記する。イベントは発生時、サンプルは30秒ごとにまとめて書く。
@@ -138,6 +141,18 @@ public sealed class SessionStore : IDisposable
             $"{{\"t\":\"s\",\"at\":{s.UnixMs},\"boot\":\"{boot}\",\"id\":\"{session}\",\"cpu\":{F(s.Cpu)},\"core\":{F(s.CpuMaxCore)},\"perf\":{F(s.CpuPerf)},\"dpc\":{F(s.Dpc)},\"mem\":{F(s.Mem)},\"disk\":{F(s.DiskMs)},\"gpu\":{F(s.GpuUtil)},\"temp\":{F(s.GpuTemp)},\"clk\":{F(s.GpuClock)},\"pw\":{F(s.GpuPower)},\"rsn\":{s.GpuReasons},\"fps\":{F(s.Fps)},\"ft\":{F(s.FrameMaxMs)},\"spk\":{s.Spikes},\"load\":{(s.Loading ? 1 : 0)},\"gcpu\":{F(s.GameCpu)},\"grd\":{F(s.GameReadMBps)},\"bat\":{(s.OnBattery ? 1 : 0)},\"dis\":{(s.Discharging ? 1 : 0)},\"in\":{F(s.NetInMbps)},\"out\":{F(s.NetOutMbps)},\"nerr\":{s.NetErrors},\"ndis\":{s.NetDiscards},\"wifi\":{F(s.WifiDbm)},\"gw\":{F(s.GatewayMs)},\"gwl\":{(s.GatewayLost ? 1 : 0)},\"ext\":{F(s.ExternalMs)},\"extl\":{(s.ExternalLost ? 1 : 0)},\"udp\":{s.UdpPackets},\"gap\":{F(s.UdpGapMs)},\"top\":{top},\"topc\":{F(s.TopProcessCpu)}}}");
     }
 
+    private static LastSample? ParseLast(string? line)
+    {
+        if (line is null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(line); var r = doc.RootElement;
+            float V(string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetSingle() : float.NaN;
+            return new(DateTimeOffset.FromUnixTimeMilliseconds(r.GetProperty("at").GetInt64()).LocalDateTime, V("temp"), V("pw"));
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or FormatException or InvalidOperationException or ArgumentOutOfRangeException) { return null; }
+    }
+
     /// <summary>過去のセッションを新しい順に読む。電源断で途中まで書かれた行は読み飛ばす。</summary>
     public static List<PastSession> LoadPast(string directory, string? excludeSessionId = null, int maxFiles = 30)
     {
@@ -148,12 +163,12 @@ public sealed class SessionStore : IDisposable
             try
             {
                 string boot = "", id = ""; long start = 0; bool clean = false;
-                var events = new List<LagEvent>();
+                var events = new List<LagEvent>(); string? last = null;
                 using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var sr = new StreamReader(fs);
                 while (sr.ReadLine() is { } line)
                 {
-                    if (line.StartsWith("{\"t\":\"s\",", StringComparison.Ordinal)) continue;
+                    if (line.StartsWith("{\"t\":\"s\",", StringComparison.Ordinal)) { if (line.EndsWith('}')) last = line; continue; }
                     try
                     {
                         using var doc = JsonDocument.Parse(line);
@@ -171,7 +186,7 @@ public sealed class SessionStore : IDisposable
                     catch (Exception e) when (e is JsonException or KeyNotFoundException or ArgumentException or InvalidOperationException) { }
                 }
                 if (id.Length == 0 || id == excludeSessionId) continue;
-                result.Add(new(f.FullName, boot, id, DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, clean, events));
+                result.Add(new(f.FullName, boot, id, DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, clean, events, ParseLast(last)));
             }
             catch (IOException) { }
         }

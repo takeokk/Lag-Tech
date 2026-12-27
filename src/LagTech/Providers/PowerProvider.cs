@@ -8,7 +8,7 @@ public sealed record PowerInfo(bool OnAc, bool HasBattery, bool Discharging, int
     Guid PlanId, string PlanName, string ModeName, bool? UsbSuspendOff, bool? PcieAspmOff, IReadOnlyList<Guid> AvailablePlans);
 
 /// <summary>1つの電源プランの中の、省電力とスリープの設定（電源接続中の値）。読めなければ null。</summary>
-public sealed record PlanState(bool? UsbSuspendOff, bool? PcieAspmOff, bool? StaysAwake);
+public sealed record PlanState(bool? UsbSuspendOff, bool? PcieAspmOff, bool? StaysAwake, bool? ButtonOff = null);
 
 public static unsafe partial class PowerProvider
 {
@@ -20,6 +20,9 @@ public static unsafe partial class PowerProvider
     public static readonly Guid UsbSuspend = new("48e6b7a6-50f5-4782-a5d4-53bb8f07e226");
     public static readonly Guid PcieGroup = new("501a4d13-42af-4429-9fd1-a8218c268e20");
     public static readonly Guid PcieAspm = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
+
+    /// <summary>本体の電源ボタンを押したときの動作。0 は「何もしない」。長押しでの強制終了は、これとは別に働く</summary>
+    public static readonly Guid ButtonGroup = new("4f971e89-eebd-4455-a8de-9e59040e7347"), PowerButton = new("7648efa3-dd9c-4e3e-b566-50f929386280");
 
     /// <summary>電源モード「最適なパフォーマンス」</summary>
     public static readonly Guid BestPerformanceMode = new("ded574b5-45a0-4f42-8737-46345c09c238");
@@ -69,7 +72,7 @@ public static unsafe partial class PowerProvider
     public static PlanState ReadPlan(Guid plan)
     {
         var idle = IdleTimers.Select(t => ReadAc(plan, t.group, t.setting)).OfType<uint>().ToList(); // 休止のないPCでは一部が読めない
-        return new(ReadAc(plan, UsbGroup, UsbSuspend) is { } u ? u == 0 : null, ReadAc(plan, PcieGroup, PcieAspm) is { } p ? p == 0 : null, idle.Count > 0 ? idle.All(v => v == 0) : null);
+        return new(ReadAc(plan, UsbGroup, UsbSuspend) is { } u ? u == 0 : null, ReadAc(plan, PcieGroup, PcieAspm) is { } p ? p == 0 : null, idle.Count > 0 ? idle.All(v => v == 0) : null, ReadAc(plan, ButtonGroup, PowerButton) is { } b ? b == 0 : null);
     }
 
     public static Guid GetActivePlan()

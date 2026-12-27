@@ -19,7 +19,7 @@ internal sealed partial class MainForm : Form
     private readonly Grid _checks = new(("状態", 7), ("分類", 12), ("項目", 15), ("内容", 26), ("対処（ダブルクリックで修復）", 30), ("確認", 10));
     private const int AckColumn = 5;
     private readonly Grid _events = new(("時刻", 13), ("起動", 13), ("程度", 8), ("内容", 66));
-    private readonly Grid _pads = new(("名前", 32), ("モード", 18), ("接続", 14), ("VID:PID", 14), ("備考", 22));
+    private readonly Grid _pads = new(("名前", 30), ("モード", 16), ("接続", 12), ("ポート", 16), ("VID:PID", 12), ("備考", 14));
     private readonly Grid _ready = new(("判定", 8), ("分類", 16), ("項目", 18), ("内容", 28), ("対処", 30));
     private readonly Grid _fleet = new(("項目", 18), ("多数派", 32), ("違う台", 50));
     private readonly Grid _netGrid = new(("状態", 8), ("項目", 16), ("内容", 42), ("対処", 34));
@@ -93,7 +93,7 @@ internal sealed partial class MainForm : Form
             case 1: _events.SetRows(EventRows()); break;
             case 2: RefreshNet(r); break;
             case 3:
-                _pads.SetRows(st.Controllers.OrderBy(c => c.Mode == "Keyboard").Select(c => new Grid.Row([c.Name, c.Mode, c.Connection, c.IdText, c.Virtual ? "仮想コントローラー" : ""], c.Virtual ? Level.Warn : Level.Ok, -1)));
+                _pads.SetRows(st.Controllers.OrderBy(c => c.Mode == "Keyboard").Select(c => new Grid.Row([c.Name, c.Mode, c.Connection, c.Port, c.IdText, c.Virtual ? "仮想コントローラー" : ""], c.Virtual ? Level.Warn : Level.Ok, -1)));
                 break;
         }
         string where = _mon.Store.LastError is null ? "記録中" : "記録を保存できません（メモリに保持中）";
@@ -152,10 +152,15 @@ internal sealed partial class MainForm : Form
     private async void ApplyAll()
     {
         if (_busy) return;
-        ApplyItem items;
-        using (var d = new ApplyDialog(ApplyOption.List(_mon.State, _mon.Profile, WindowsSettings.Read(), PowerProvider.ReadPlan, DateTime.UtcNow))) { if (d.ShowDialog(this) != DialogResult.OK) return; items = d.Selected; }
-        await RunBusy("適用の結果", () => _mon.Apply(items), log =>
+        ApplyItem items; RateChange? rate;
+        using (var d = new ApplyDialog(ApplyOption.List(_mon.State, _mon.Profile, WindowsSettings.Read(), PowerProvider.ReadPlan, DateTime.UtcNow))) { if (d.ShowDialog(this) != DialogResult.OK) return; items = d.Selected; rate = d.Rate; }
+        if (rate is not null && !RateConfirm.Try(this, rate)) items &= ~ApplyItem.RefreshRate;
+        if (items == ApplyItem.None) return;
+        bool rateApplied = items.HasFlag(ApplyItem.RefreshRate) && rate is not null;
+        await RunBusy("適用の結果", () => _mon.Apply(items, rate), log =>
         {
+            if (rateApplied && !log.Any(l => l.StartsWith("完了: リフレッシュレート", StringComparison.Ordinal)))
+                DisplayProvider.SetRate(rate!.Device, rate.Before, false);
             if (!_mon.Profile.Windows.RemindDoNotDisturb) return;
             // 通知の設定は、サインインし直すまで効かないことがある
             log.Add((items.HasFlag(ApplyItem.Notifications) ? "確認: 通知の設定は、サインインし直すまで効かないことがあります。すぐに" : "確認: 通知を") + "止めるには、画面右下の時計を押して「応答不可」をオンにしてください");

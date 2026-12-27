@@ -51,10 +51,11 @@ public static partial class CauseFinder
 
     [GeneratedRegex(@"[\d.]+")] private static partial Regex Numbers();
 
-    /// <summary>続いた赤いカクつきをすべて調べ、同じ原因は1つにまとめて、何か所に当てはまるかを付ける。</summary>
+    /// <summary>続いた大きなカクつきをすべて調べ、同じ原因は1つにまとめて、何か所に当てはまるかを付ける。</summary>
     /// <param name="times">ひどい順の時刻。文中の数値は、当てはまるうち一番ひどかった所のもの</param>
     public static List<string> ForSpikes(IReadOnlyList<Sample> samples, IReadOnlyList<LagEvent> events, IReadOnlyList<long> times, string? game, IReadOnlyList<PastFault>? faults = null)
     {
+        if (times.Count == 0) return [];
         var each = times.Select(t => ForSpike(samples, events, t, game, faults)).ToList();
         if (each.Count == 1) return each[0];
         int none = each.Count(x => x[0].StartsWith(NoLoad, StringComparison.Ordinal));
@@ -85,7 +86,7 @@ public static partial class CauseFinder
         // 同じ知らせは間隔を空けて出すため、イベントになかったものを計測値で補う
         bool process = e.Any(x => x.Kind == EventKind.ProcessSpike), gpu = e.Any(x => x.Kind == EventKind.GpuThrottle);
         if (!gpu && s.Any(x => (x.GpuReasons & GpuReason.PowerBrake) != 0)) r.Add(Diagnosis.PowerBrakeText);
-        if (!gpu && s.Any(x => (x.GpuReasons & (GpuReason.HwThermal | GpuReason.SwThermal)) != 0)) r.Add("GPU が温度の制限で性能を下げていました");
+        if (!gpu && (s.Any(x => (x.GpuReasons & GpuReason.HwThermal) != 0) || s.Count(x => (x.GpuReasons & GpuReason.SwThermal) != 0) >= 3)) r.Add("GPU が温度の制限で性能を下げていました");
         if (!process && s.Where(x => x.TopProcess is { } n && !IsGame(n)).OrderByDescending(x => x.TopProcessCpu).FirstOrDefault() is { TopProcessCpu: >= 10 } top)
         { r.Add($"{Monitor.Friendly(top.TopProcess)} が CPU を {top.TopProcessCpu:0}% 使用"); process = true; }
         AddLoads(s, process, r);

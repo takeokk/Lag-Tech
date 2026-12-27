@@ -25,6 +25,7 @@ public static class Diagnosis
 
     /// <summary>GPU の電力ブレーキのイベント文。電源側の判定でも、これで探す。</summary>
     public const string PowerBrakeText = "GPU の電力ブレーキが作動";
+    public const string ThermalText = "GPU が温度制限に達しました";
 
     /// <summary>不足とみなす fps。基準がモニターで、画面を読めないときは 0。</summary>
     public static double TargetFps(Profile p, IReadOnlyList<DisplayInfo> displays) =>
@@ -55,6 +56,8 @@ public static class Diagnosis
         bool brake = (s.Now.GpuReasons & GpuReason.PowerBrake) != 0; var last = s.Recent.LastOrDefault(e => e.Kind == EventKind.GpuThrottle && e.Message.StartsWith(PowerBrakeText, StringComparison.Ordinal));
         if (brake || last is not null)
             r.Add(new(C, "電力の供給", Level.Bad, brake ? "不足の疑い（GPU の電力ブレーキ）" : $"{last!.LocalTime:HH:mm:ss} 不足の疑い（GPU の電力ブレーキ）", "コンセント・タコ足配線・電源ユニットを確認", EventAt: brake ? 0 : last!.UnixMs));
+        if (s.Sudden is { Cause: StopCause.Unknown } stop)
+            r.Add(new(C, "前回の終了", Level.Warn, $"{stop.Last.LocalTime:M/d HH:mm} ごろ、突然止まりました（14日間で{stop.Count}件）", "電源が切れた可能性があります。コンセント・タップ・電源ケーブルを確認してください。" + Before(stop.Last)));
         if (s.Power is not { } w) { r.Add(new(C, "電源", Level.Info, "取得できません")); return; }
         if (!w.OnAc) r.Add(new(C, "給電", Level.Bad, $"バッテリー駆動 {w.BatteryPercent}%", "AC アダプターの接続とコンセントを確認してください"));
         else if (w.Discharging) r.Add(new(C, "給電", Level.Bad, $"AC 接続中なのに放電中（{Math.Abs(w.RateMw) / 1000.0:0.0}W）", "AC アダプターの W 数不足です。純正または高出力のものに交換してください"));
@@ -74,6 +77,9 @@ public static class Diagnosis
         else r.Add(new(C, "USB・PCIe 省電力", Level.Ok, "問題なし"));
     }
 
+    /// <summary>止まる直前の GPU の状態。熱や負荷が原因かを見分ける手がかりにする。</summary>
+    private static string Before(LastSample l) => float.IsNaN(l.GpuTemp) ? "" : $"直前の GPU は {l.GpuTemp:0}℃{(float.IsNaN(l.GpuPower) ? "" : $" / {l.GpuPower:0}W")}";
+
     private static void Gpu(SystemState s, Profile p, List<CheckResult> r)
     {
         const string C = "GPU"; var n = s.Now;
@@ -85,7 +91,7 @@ public static class Diagnosis
         r.Add(new(C, "名称", Level.Ok, s.GpuName + (s.GpuDriver.Length > 0 ? $"（{s.GpuDriver}）" : "")));
         if ((n.GpuReasons & GpuReason.PowerBrake) != 0) r.Add(new(C, "電力", Level.Bad, "電力ブレーキが作動中", "電源ユニットの容量不足、または GPU 補助電源の接続不良が疑われます"));
         else if ((n.GpuReasons & (GpuReason.HwSlowdown | GpuReason.HwThermal)) == GpuReason.HwSlowdown) r.Add(new(C, "電力", Level.Bad, "ハードウェアによるクロック制限が作動中", "給電と温度を確認してください"));
-        else if (LastBad(s, EventKind.GpuThrottle) is { } e) r.Add(new(C, "電力・制限", e.Level, $"{e.LocalTime:HH:mm:ss} {e.Message}", "直近5分に発生しました", EventAt: e.UnixMs));
+        else if (LastBad(s, EventKind.GpuThrottle) is { } e) r.Add(new(C, "性能の制限", e.Level, $"{e.LocalTime:HH:mm:ss} {e.Message}", "直近5分に発生しました", EventAt: e.UnixMs));
         else r.Add(new(C, "電力", Level.Ok, float.IsNaN(n.GpuPower) ? "制限なし" : $"制限なし（{n.GpuPower:0}W）"));
 
         if ((s.HighLoad & HighLoad.Gpu) != 0) r.Add(new(C, "負荷", Level.Warn, HighLoadText(s, HighLoad.Gpu), FpsText(s) + "。画質か解像度を下げてください"));
@@ -93,7 +99,7 @@ public static class Diagnosis
 
         string temp = float.IsNaN(n.GpuTemp) ? "不明" : $"{n.GpuTemp:0}℃";
         if ((n.GpuReasons & GpuReason.HwThermal) != 0) r.Add(new(C, "温度", Level.Bad, $"{temp} 過熱でクロック低下中", "吸排気とファンの回転を確認してください"));
-        else if ((n.GpuReasons & GpuReason.SwThermal) != 0 || n.GpuTemp >= p.PerformanceThresholds.GpuTempWarnC) r.Add(new(C, "温度", Level.Warn, temp, "吸排気をふさいでいないか確認してください"));
+        else if (((n.GpuReasons & GpuReason.SwThermal) != 0 && s.Recent.Any(e => e.Message.StartsWith(ThermalText, StringComparison.Ordinal))) || n.GpuTemp >= p.PerformanceThresholds.GpuTempWarnC) r.Add(new(C, "温度", Level.Warn, temp, "吸排気をふさいでいないか確認してください"));
         else r.Add(new(C, "温度", Level.Ok, temp));
     }
 
@@ -216,7 +222,7 @@ public static class Diagnosis
     /// <summary>今回の起動で、訂正済みのエラーがこの数に達したら注意にする。公式の目安はなく、たまに出る程度では騒がないための値</summary>
     private const int CorrectedWarnCount = 100;
 
-    // 過去の起動で起きたことは今のラグとは分けて扱い、最大でも「参考」にとどめる
+    // 過去の起動で起きたことは今のラグとは分けて扱い、「参考」にとどめる。例外は、直前の起動が記録中に突然止まったとき（また落ちるおそれがある）
     private static void History(SystemState s, List<CheckResult> r)
     {
         const string C = "過去の異常";
@@ -230,6 +236,7 @@ public static class Diagnosis
             r.Add(new(C, "訂正済みのエラー", many ? Level.Warn : Level.Info, $"今回{now}件 / 14日間で{corrected.Count}件{(corrected.Count >= EventLogProvider.MaxCorrected ? "以上" : "")}",
                 (many ? "回数が多めです。GPU などの差し込み、ドライバー、BIOS を確認してください。" : "増え続けなければ、対処は不要です。") + $"{last.Message} 最後は {last.LocalTime:M/d HH:mm}", EventAt: many ? new DateTimeOffset(last.LocalTime).ToUnixTimeMilliseconds() : 0));
         }
+        if (s.Sudden is { Cause: StopCause.BlueScreen } b) r.Add(new(C, "前回の終了", Level.Warn, $"{b.Last.LocalTime:M/d HH:mm} ごろ、{b.Text} で止まりました", "ドライバーや部品の不調が疑われます。" + Before(b.Last)));
         if (s.PreviousCrashed) r.Add(new(C, "前回の記録", Level.Info, "前回は異常終了", "イベント一覧の「過去の起動」で、落ちる直前の記録を見られます"));
         if (s.Faults.Items.Count == 0)
         {

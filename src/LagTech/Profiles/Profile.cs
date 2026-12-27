@@ -65,7 +65,8 @@ public sealed class Profile
         /// <summary>不足とみなす fps。0 ならメインモニターのリフレッシュレート</summary>
         public double TargetFps { get; set; }
         public double FrameTimeWarnMs { get; set; } = 25;
-        public double FrameTimeCritMs { get; set; } = 33.3;
+        /// <summary>大きなカクつき。60fps の2コマ分（33.3ms）と3コマ分（50ms）の間に置き、わずかな揺れで判定が変わらないようにする</summary>
+        public double FrameTimeCritMs { get; set; } = 42;
         public double CpuSpikeWarnPercent { get; set; } = 85;
         public double GpuTempWarnC { get; set; } = 85;
     }

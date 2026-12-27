@@ -39,9 +39,9 @@ public sealed partial class Monitor : IDisposable
     private volatile bool _devicesDirty = true, _displayDirty = true, _audioDirty = true, _powerDirty = true, _profileDirty;
     private int _disposed;
     private string? _lastGoodOut, _lastGoodIn, _prevOut;
-    private readonly SpikeFolder _folder = new(33.3); private readonly AudioKeeper _keeper = new(); private volatile bool _keeperReset;
+    private readonly SpikeFolder _folder = new(42); private readonly AudioKeeper _keeper = new(); private volatile bool _keeperReset;
     private readonly LoadJudge _load = new(); private int _emptyTicks;
-    private float _prevFps = float.NaN; private int _powerCapSec, _cpuLowSec, _cpuHighSec, _gamePid; private string? _gameName;
+    private float _prevFps = float.NaN; private int _powerCapSec, _thermalSec, _cpuLowSec, _cpuHighSec, _gamePid; private string? _gameName;
 
     public BootInfo Boot { get; }
     public AckBook Acks { get; } = new();
@@ -73,11 +73,12 @@ public sealed partial class Monitor : IDisposable
         Past = SessionStore.LoadPast(dir);
         // 同じ起動中の記録なら、落ちたのはツールだけで PC ではない
         _previousCrashed = Past.FirstOrDefault() is { CleanExit: false } last && last.BootId != Boot.BootId;
+        var faults = EventLogProvider.Read(Boot.StartedUtc); var sudden = SuddenStop.Find(Past, Boot, faults.Items);
         RestoreDetected = RestoreGuard.CheckAndMark(dir, Boot.BootId);
         Store = new(dir, Boot.BootId, SessionId, settings.Station(Machine), Application.ProductVersion);
         _applier = new(dir, RestoreGuard.LocalDir);
         _faultWatcher = new(Boot.StartedUtc);
-        _state = new SystemState { Elevated = _elevated, Now = Sample.Empty(NowMs()), Faults = EventLogProvider.Read(Boot.StartedUtc), PreviousCrashed = _previousCrashed, RestoreDetected = RestoreDetected };
+        _state = new SystemState { Elevated = _elevated, Now = Sample.Empty(NowMs()), Faults = faults, PreviousCrashed = _previousCrashed, Sudden = sudden, RestoreDetected = RestoreDetected };
         _audio.Changed += () => _audioDirty = true;
         _etw.Start(); _faultWatcher.Start();
         _thread = new Thread(Run) { IsBackground = true, Name = "LagTech.Monitor", Priority = ThreadPriority.BelowNormal };
@@ -157,7 +158,7 @@ public sealed partial class Monitor : IDisposable
         if (_displayDirty) { _displayDirty = false; st = st with { Displays = DisplayProvider.Read(), Adapters = DisplayProvider.AdapterNames() }; }
         if (_audioDirty) { _audioDirty = false; var a = _audio.Read(); JudgeAudio(a, p); st = st with { Audio = a }; }
         KeepAudio(st.Audio, p);
-        if (_devicesDirty) { _devicesDirty = false; var c = ControllerProvider.Read(); if (tick > 0) JudgeControllers(st.Controllers, c); st = st with { Controllers = c }; }
+        if (_devicesDirty) { _devicesDirty = false; var c = ControllerProvider.Read(); JudgeControllers(st.Controllers, c, first: tick == 0); st = st with { Controllers = c }; }
         long since = now - 5 * 60_000;
         _state = st with
         {
@@ -197,10 +198,10 @@ public sealed partial class Monitor : IDisposable
     public List<string> RunFix(string fixId) => Apply(fixId switch { Fix.PowerPlan => ApplyItem.Plan, Fix.PowerSaving => ApplyItem.Usb | ApplyItem.Pcie, Fix.GameMode => ApplyItem.GameMode, Fix.Audio => ApplyItem.Audio, _ => ApplyItem.None });
 
     /// <summary>選んだ設定だけを適用する。</summary>
-    public List<string> Apply(ApplyItem items)
+    public List<string> Apply(ApplyItem items, RateChange? rate = null)
     {
         var p = _profile; var log = new List<string>();
-        if ((items & ~ApplyItem.Audio) != 0) log.AddRange(Applier.Apply(p, items));
+        if ((items & ~ApplyItem.Audio) != 0) log.AddRange(Applier.Apply(p, items, rate));
         if (items.HasFlag(ApplyItem.Audio)) log.AddRange(SettingsApplier.FixAudio(p, _audio.Read(), _lastGoodOut, _lastGoodIn));
         foreach (var l in log) Raise(EventKind.Settings, Level.Info, l, 0);
         RefreshAll();
@@ -253,7 +254,7 @@ public sealed partial class Monitor : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _stop.Set();
-        if (!_thread.Join(5000)) { _etw.Dispose(); Store.Dispose(); return; } // 計測中のものを解放すると異常終了するため、残りはプロセスの終了に任せる
+        if (!_thread.Join(5000)) { _etw.Dispose(); _faultWatcher.Dispose(); Store.Dispose(); return; } // 計測中のものを解放すると異常終了するため、残りはプロセスの終了に任せる
         Emit(_folder.Finish());
         _stop.Dispose();
         _etw.Dispose(); _faultWatcher.Dispose(); _ping.Dispose(); _wifi.Dispose(); _audio.Dispose(); _net.Dispose(); _gpu?.Dispose(); _cpu.Dispose(); _proc.Dispose(); Store.Dispose();

@@ -30,7 +30,9 @@ Test("主要なプロバイダーとストアは二重 Dispose しても安全",
     var c = new CpuProvider(); c.Dispose(); c.Dispose();
     var a = new AudioProvider(); a.Dispose(); a.Dispose();
     var p = new PingProvider(); p.Dispose(); p.Dispose();
+    var fw = new FaultWatcher(DateTime.UtcNow); fw.Dispose(); fw.Dispose();
     if (GpuProvider.Create() is { } g) { g.Dispose(); g.Dispose(); }
+    Eq(0, CauseFinder.ForSpikes([], [], [], null).Count);
 });
 Test("起動の種類を判別し、同じ起動は同じ ID になる", () =>
 {
@@ -153,10 +155,35 @@ Test("保存先を変えても「元に戻す」の記録を引き継ぐ", () =>
     var a = Temp(); var b = Temp(); var local = Temp(); Json.Save(Path.Combine(a, "undo.json"), new UndoRecord { Profile = "x" });
     True(new SettingsApplier(a, local).MoveTo(b).HasUndo); True(!new SettingsApplier(a, local).HasUndo);
 });
+Test("前回の突然の終了は、Windows の記録と途切れた記録の両方があるときだけ知らせる", () =>
+{
+    var d = Temp(); var at = new DateTimeOffset(2026, 12, 26, 6, 6, 15, TimeSpan.Zero); var boot = BootInfo.FromEvent(new DateTime(2026, 12, 26, 6, 8, 59, DateTimeKind.Utc), 0);
+    using (var s = new SessionStore(d, "old", "s1", "1", "t")) { s.AddSample(Sample.Empty(at.ToUnixTimeMilliseconds()) with { GpuTemp = 63, GpuPower = 131 }, "old"); s.FlushNow(); }
+    var clean = SessionStore.LoadPast(d); Eq(63f, clean[0].Last!.GpuTemp); Eq(at.LocalDateTime, clean[0].Last!.LocalTime);
+    var cut = clean.Select(p => p with { CleanExit = false }).ToList(); PastFault F(ulong code = 0, ulong button = 0, int min = 1) => EventLogProvider.Unexpected(boot.StartedUtc.AddMinutes(min).ToLocalTime(), code, button);
+    True(SuddenStop.Find(clean, boot, [F()]) is null, "正常終了"); True(SuddenStop.Find(cut, boot, []) is null, "Windows の記録なし"); True(SuddenStop.Find(cut, boot, [F(min: -600)]) is null, "もっと前の再起動");
+    True(SuddenStop.Find([cut[0] with { BootId = boot.BootId }], boot, [F()]) is null, "同じ起動"); Eq(StopCause.Unknown, SuddenStop.Find([cut[0] with { BootId = boot.BootId }, cut[0]], boot, [F()])!.Cause);
+    CheckResult[] R(PastFault f) => [.. Diagnosis.Evaluate(Good() with { Sudden = SuddenStop.Find(cut, boot, [f]) }, profile).Where(r => r.Item == "前回の終了")];
+    var w = R(F()).Single(); Eq("電源・給電", w.Category); Eq(Level.Warn, w.Level); True(w.Advice.Contains("コンセント") && w.Advice.EndsWith("63℃ / 131W"), w.Advice);
+    Eq("過去の異常", R(F(code: 0x116)).Single().Category); Eq(0, R(F(button: 1)).Length);
+});
+Test("同じポートで切断と再接続が続いたら知らせ、対戦者の交代では知らせない", () =>
+{
+    ControllerInfo C(int pid, string port, string mode = "PS5") => new("pad", 1, pid, "USB", mode, false, port + pid + mode, port);
+    int Run(int times, int goneMs, Func<int, ControllerInfo[]> pad, int gapMs = 60_000)
+    {
+        var w = new PortWatch(); long t = 0; int n = 0;
+        for (int i = 0; i < times; i++) { n += w.Step(t += gapMs, pad(i), []).Count; n += w.Step(t += goneMs, [], pad(i + 1)).Count; }
+        return n;
+    }
+    Eq(0, Run(2, 5000, _ => [C(1, "3")])); Eq(1, Run(3, 5000, _ => [C(1, "3")])); Eq(1, Run(3, 5000, _ => [C(1, "3"), C(1, "3", "Keyboard")]));
+    Eq(0, Run(8, 20_000, _ => [C(1, "3")])); Eq(0, Run(8, 5000, i => [C(i, "3")])); Eq(0, Run(8, 5000, _ => [C(1, "3")], 6 * 60_000)); Eq(0, Run(8, 5000, _ => [C(1, "")]));
+});
 Test("コントローラーのモードと接続方式", () =>
 {
     Eq("XInput", ControllerProvider.ModeOf(@"\\?\HID#VID_045E&PID_028E&IG_00#7", 0x045E, 0x028E)); Eq("PS5", ControllerProvider.ModeOf(@"\\?\HID#VID_054C&PID_0CE6&MI_03", 0x054C, 0x0CE6));
     Eq("Bluetooth", ControllerProvider.ConnectionOf(@"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6")); Eq("USB", ControllerProvider.ConnectionOf(@"\\?\HID#VID_054C&PID_0CE6&MI_03"));
+    Eq("3（1400）", ControllerProvider.PortLabel("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USBMI(3)")); Eq("3-2（0801.0003）", ControllerProvider.PortLabel("PCIROOT(0)#PCI(0801)#PCI(0003)#USBROOT(0)#USB(3)#USB(2)")); Eq("", ControllerProvider.PortLabel("PCIROOT(0)#PCI(1400)"));
 });
 Test("フレーム間隔とカクつきの集計", () =>
 {
@@ -230,23 +257,36 @@ Test("fps は届いた数ではなく描画の間隔から求める", () =>
 });
 Test("読み込み中のカクつきは1行の参考にまとめ、プレイ中は最初とまとめだけ残す", () =>
 {
-    var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
+    var f = new SpikeFolder(42); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
     void Run(int from, int to, Func<int, double> spike, Func<int, bool>? load = null) { for (int i = from; i < to; i++) o.AddRange(f.Step(t0 + i * 1000, true, load?.Invoke(i) ?? false, spike(i) is > 0 and var ms ? [(t0 + i * 1000 - 200, ms)] : [])); }
     Run(0, 100, i => i is >= 2 and < 14 ? 100 : 0); Eq(1, o.Count); Eq(Level.Info, o[0].Level); True(o[0].Message.Contains("計12回")); // 起動直後
-    o.Clear(); Run(100, 200, i => i is >= 110 and < 120 ? (i == 115 ? 80 : 60) : 0); Eq(3, o.Count); Eq(Level.Bad, o[0].Level); True(o[1].Message.Contains("計10回")); True(o[2].FindCause); Eq(t0 + 115_000 - 200, o[2].At); // プレイ中。原因は一番ひどい時刻で調べる
+    o.Clear(); Run(100, 200, i => i is >= 110 and < 120 ? (i == 115 ? 80 : 60) : 0); Eq(4, o.Count); Eq(Level.Bad, o[0].Level); Eq(Level.Bad, o[1].Level); True(o[1].Message.Contains("3回")); Eq(Level.Warn, o[2].Level); True(o[2].Message.Contains("計10回")); True(o[3].FindCause); Eq(t0 + 115_000 - 200, o[3].At); // プレイ中。原因は一番ひどい時刻で調べる
     o.Clear(); Run(200, 300, i => i == 250 ? 25 : 0); Eq(1, o.Count); Eq(Level.Warn, o[0].Level); // 単発
     o.Clear(); Run(300, 400, i => i is >= 310 and < 320 ? 200 : 0, i => i is >= 312 and < 318); Eq(1, o.Count); Eq(Level.Info, o[0].Level); // ローディング（負荷の計測が遅れて始まる）
-    o.Clear(); Run(400, 460, i => 40); True(o.Count(x => !x.FindCause) == 1 && o[0].Level == Level.Bad, "続く低フレームは読み込み扱いにしない"); o = f.Finish(); Eq(1, o.Count(x => !x.FindCause)); Eq(0, f.Finish().Count);
-    o.Clear(); f = new(33.3); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 2 && o[1].FindCause && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
+    o.Clear(); Run(400, 460, i => 50); True(o.Count(x => !x.FindCause) == 2 && o[0].Level == Level.Bad && o[1].Level == Level.Bad, "続く低フレームは読み込み扱いにしない"); o = f.Finish(); Eq(1, o.Count(x => !x.FindCause)); Eq(0, f.Finish().Count);
+    o.Clear(); f = new(42); Run(0, 600, i => i == 400 ? 60 : 0, _ => true); True(o.Count == 2 && o[1].FindCause && o[0].Level == Level.Bad, "負荷が高いままのPCでも、対戦中のカクつきを見逃さない");
     True(SpikeFolder.LooksLoading(60, 0, 20)); True(!SpikeFolder.LooksLoading(60, 0, 90)); True(!SpikeFolder.LooksLoading(20, 5, 20)); True(SpikeFolder.LooksLoading(5, 200, 90));
+});
+Test("2コマ以上の抜けは1回でも、それより小さいものは1分に3回続いたら異常にする", () =>
+{
+    int Bad(Func<int, double> ms, Func<int, bool>? scene = null, int until = 700)
+    {
+        var f = new SpikeFolder(new Profile().PerformanceThresholds.FrameTimeCritMs); long t0 = 1_800_000_000_000; int n = 0;
+        for (int i = 0; i < until; i++) n += f.Step(t0 + i * 1000, true, false, ms(i) is > 0 and var x ? [(t0 + i * 1000 - 200, x)] : [], scene?.Invoke(i) ?? false).Count(o => o.Level == Level.Bad);
+        return n;
+    }
+    Eq(1, Bad(i => i == 100 ? 60 : 0)); Eq(1, Bad(i => i == 100 ? 50 : 0)); Eq(0, Bad(i => i == 100 ? 60 : 0, i => i == 101)); Eq(1, Bad(i => i is 100 ? 30 : i is 105 or 108 ? 60 : 0)); // 一続きなら最初の1回だけ
+    Eq(0, Bad(i => i is 100 or 130 ? 45 : 0)); Eq(1, Bad(i => i is 100 or 125 or 150 ? 45 : 0)); Eq(0, Bad(i => i is 100 or 135 or 170 or 205 ? 45 : 0));
+    Eq(0, Bad(i => i is >= 100 and < 160 ? 33.4 : 0)); Eq(0, Bad(i => i is 100 or 125 or 150 ? 90 : 0, i => i is 99 or 125 or 152)); // 60fps の1コマ抜け／場面の切り替わり
+    Eq(2, Bad(i => i is >= 100 and < 500 ? 45 : 0)); Eq(3, Bad(i => i is >= 100 and < 500 ? 50 : 0)); // 続く間は5分に1回
 });
 Test("赤いカクつきが長く続いたら、収まる前にも原因を調べる。増えていなければ二度は調べない", () =>
 {
-    var f = new SpikeFolder(33.3); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
+    var f = new SpikeFolder(42); var o = new List<SpikeFolder.Output>(); long t0 = 1_800_000_000_000;
     for (int i = 0; i < 300; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i is >= 40 and < 240 ? [(t0 + i * 1000, i == 60 ? 90 : 50)] : []));
-    Eq(2, o.Count(x => x.FindCause)); var c = o.FindIndex(x => x.FindCause); Eq(t0 + 60_000, o[c].At); True(c < o.FindIndex(x => x.Message.StartsWith("続いた")));
+    Eq(2, o.Count(x => x.FindCause)); var c = o.FindIndex(x => x.FindCause); Eq(t0 + 60_000, o[c].At); True(c < o.FindIndex(x => x.Message.StartsWith("続いた"))); Eq(2, o.Count(x => x.Level == Level.Bad));
     var last = o.Last(x => x.FindCause); Eq(t0 + 60_000, last.CauseTimes![0]); Eq(60, last.CauseTimes.Length); True(last.Message.Contains("〜") && last.Message.Contains("最大 90.0ms"), last.Message);
-    o.Clear(); f = new(33.3); for (int i = 0; i < 90; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i == 40 ? [(t0 + 40_000, 50)] : i is > 40 and < 48 ? [(t0 + i * 1000, 28)] : []));
+    o.Clear(); f = new(42); for (int i = 0; i < 90; i++) o.AddRange(f.Step(t0 + i * 1000, true, false, i == 40 ? [(t0 + 40_000, 50)] : i is > 40 and < 48 ? [(t0 + i * 1000, 28)] : []));
     Eq(1, o.Count(x => x.FindCause)); Eq(1, o.Single(x => x.FindCause).CauseTimes!.Length); // 黄色は調べない
 });
 Test("カクつきの原因候補: 直前直後だけを見て、ゲーム自身と通信は除く", () =>
@@ -348,20 +388,29 @@ Test("高負荷の表示と、健康診断の上側に出す値", () =>
 Test("一括適用は、変更が必要な項目だけを選んでおく", () =>
 {
     var now = new DateTime(2026, 12, 23, 0, 0, 0, DateTimeKind.Utc);
-    var clean = new WindowsState(false, false, now.AddDays(6), PowerProvider.BestPerformanceMode, false, false, true);
-    var dirty = new WindowsState(true, true, null, Guid.Empty, true, true, false);
-    PlanState ok = new(true, true, true), off = new(false, false, false);
+    var clean = new WindowsState(false, false, now.AddDays(6), PowerProvider.BestPerformanceMode, false, false, true, Hags: HagsState.On);
+    var dirty = new WindowsState(true, true, null, Guid.Empty, true, true, false, true, true, HagsState.Off, new("D", 480, [480, 120, 60]));
+    PlanState ok = new(true, true, true, true), off = new(false, false, false, false);
     List<ApplyOption> O(SystemState s, WindowsState w, Func<Guid, PlanState> plan, Profile? p = null) => ApplyOption.List(s, p ?? profile, w, plan, now);
     string Need(List<ApplyOption> o) => string.Join(",", o.Where(x => x.Needed).Select(x => x.Item));
-    Eq("", Need(O(Good(), clean, _ => ok))); Eq(13, O(Good(), clean, _ => ok).Count);
+    Eq("", Need(O(Good(), clean, _ => ok))); Eq(18, O(Good(), clean, _ => ok).Count);
     var bad = Good() with { GameMode = false, Audio = [new("p", "スピーカー (Wireless Controller)", true, true)], Power = sw with { AvailablePlans = [PowerProvider.Balanced, PowerProvider.HighPerformance] } };
-    Eq("Plan,Mode,Usb,Pcie,Sleep,GameMode,Recording,ShortcutKeys,MouseAccel,Notifications,WindowedOpt,UpdatePause,Audio", Need(O(bad, dirty, _ => off)));
-    Eq("Plan,Mode,Usb,Pcie,Sleep,UpdatePause,Audio", Need(O(bad with { SameUser = false }, dirty, _ => off))); Eq("", Need(O(Good() with { Elevated = false }, clean with { PausedUntil = null }, _ => ok)));
+    Eq("Plan,Mode,Usb,Pcie,Sleep,PowerButton,GameMode,Recording,ShortcutKeys,MouseAccel,Notifications,Suggestions,AutoPlay,WindowedOpt,UpdatePause,Audio,RefreshRate,Hags", Need(O(bad, dirty, _ => off)));
+    Eq("Plan,Mode,Usb,Pcie,Sleep,PowerButton,UpdatePause,Audio,RefreshRate,Hags", Need(O(bad with { SameUser = false }, dirty, _ => off))); Eq("", Need(O(Good() with { Elevated = false }, clean with { PausedUntil = null, Hags = HagsState.Off }, _ => ok)));
+    Eq("RefreshRate,Hags", string.Join(",", O(bad, dirty, _ => off).Where(x => x.Optional).Select(x => x.Item))); True(O(bad, dirty, _ => off).Where(x => x.Optional).All(x => x.Note.Length > 0));
+    foreach (var h in new[] { HagsState.Unsupported, HagsState.Pending, HagsState.On }) Eq("", Need(O(Good(), clean with { Hags = h, Rates = new("D", 60, [60]) }, _ => ok)));
     Eq("UpdatePause", Need(O(Good(), clean with { PausedUntil = now.AddHours(3) }, _ => ok))); // まもなく切れる
     Eq("", Need(O(Good() with { Power = sw }, clean, _ => ok))); // 高パフォーマンスがない PC
     Eq("", Need(O(Good() with { Power = null, GameMode = null }, clean with { ShortcutKeys = null, AcMode = null, MouseAccel = null, WindowedOpt = null }, _ => off)));
-    var target = O(Good() with { Power = bad.Power }, clean, g => g == PowerProvider.HighPerformance ? off : ok); Eq("Plan,Usb,Pcie,Sleep", Need(target)); True(target.Single(x => x.Item == ApplyItem.Usb).Current.Contains("切り替え先"));
-    var keep = new Profile(); keep.Power.TargetPlan = PowerPlan.KeepCurrent; Eq("Usb,Pcie,Sleep", Need(O(Good() with { Power = bad.Power }, clean, _ => off, keep)));
+    var target = O(Good() with { Power = bad.Power }, clean, g => g == PowerProvider.HighPerformance ? off : ok); Eq("Plan,Usb,Pcie,Sleep,PowerButton", Need(target)); True(target.Single(x => x.Item == ApplyItem.Usb).Current.Contains("切り替え先"));
+    var keep = new Profile(); keep.Power.TargetPlan = PowerPlan.KeepCurrent; Eq("Usb,Pcie,Sleep,PowerButton", Need(O(Good() with { Power = bad.Power }, clean, _ => off, keep)));
+});
+Test("GPU スケジューリングの状態と、選べるリフレッシュレート", () =>
+{
+    Eq(HagsState.Unsupported, WindowsSettings.HagsStateOf(false, false, 2)); Eq(HagsState.On, WindowsSettings.HagsStateOf(true, true, null)); Eq(HagsState.Pending, WindowsSettings.HagsStateOf(true, false, 2));
+    Eq(HagsState.Off, WindowsSettings.HagsStateOf(true, false, null)); Eq(HagsState.Off, WindowsSettings.HagsStateOf(true, true, 1)); // 再起動するとオフになる
+    string C(int now, params int[] all) => string.Join(",", DisplayProvider.Selectable(all.ToHashSet(), now));
+    Eq("480,120,60", C(480, 59, 60, 119, 120, 480)); Eq("480,120,59", C(59, 59, 60, 119, 120, 480)); Eq("143,60", C(143, 60, 143, 144)); Eq("60", C(60, 59, 60));
 });
 Test("マウス加速・通知・ウィンドウゲーム最適化の判定と書き換え（試験用のキー）", () =>
 {
@@ -376,6 +425,12 @@ Test("マウス加速・通知・ウィンドウゲーム最適化の判定と�
         True(WindowsSettings.ReadToastEnabled(root) is null);
         True(WindowsSettings.WriteToastEnabled(0, root)); Eq(0, WindowsSettings.ReadToastEnabled(root)!.Value);
         True(WindowsSettings.WriteToastEnabled(null, root)); True(WindowsSettings.ReadToastEnabled(root) is null, "元の値なしに戻す");
+        foreach (var want in new[] { WindowsSettings.AutoPlayOff, WindowsSettings.SuggestionsOff, WindowsSettings.HagsOn })
+        {
+            var before = WindowsSettings.ReadValues(want, root); True(before.Values.All(v => v is null)); True(WindowsSettings.WriteValues(want, root)); True(WindowsSettings.ReadValues(want, root).All(v => v.Value == want[v.Key]));
+            var file = Path.Combine(Temp(), "u.json"); Json.Save(file, new UndoRecord { UserValues = before, Hags = before, Rate = new("D", 480, 120) }); var back = Json.Load<UndoRecord>(file)!;
+            True(WindowsSettings.WriteValues(back.UserValues, root) && back.Hags!.Count == want.Count && back.Rate == new RateChange("D", 480, 120)); True(WindowsSettings.ReadValues(want, root).Values.All(v => v is null), "なかった値は消す");
+        }
         True(WindowsSettings.ReadDirectXGlobalSettings(root) is null);
         True(WindowsSettings.WriteDirectXGlobalSettings("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", root));
         Eq("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", WindowsSettings.ReadDirectXGlobalSettings(root));
@@ -424,7 +479,7 @@ if (args is ["--replay", var logFile])
 {
     foreach (bool useCpu in new[] { false, true })
     {
-        var f = new SpikeFolder(33.3); var rows = new List<SpikeFolder.Output>(); int before = 0; var past = new List<Sample>(); var events = new List<LagEvent>();
+        var f = new SpikeFolder(new Profile().PerformanceThresholds.FrameTimeCritMs); var rows = new List<SpikeFolder.Output>(); int before = 0; var past = new List<Sample>(); var events = new List<LagEvent>();
         foreach (var line in File.ReadLines(logFile))
         {
             if (line.Contains("\"kind\":\"FrameSpike\"")) before++;
@@ -436,7 +491,7 @@ if (args is ["--replay", var logFile])
             if (float.IsNaN(V("fps"))) { rows.AddRange(f.Finish()); continue; }
             // 古い記録にはゲーム単体の CPU がないため、PC 全体の値で代用する
             bool load = SpikeFolder.LooksLoading(e.TryGetProperty("gcpu", out _) ? V("gcpu") : useCpu ? V("cpu") : 0, V("grd"), V("gpu"));
-            long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("spk") > 0 ? Enumerable.Repeat((at - 500, (double)V("ft")), (int)V("spk")).ToList() : []));
+            long at = e.GetProperty("at").GetInt64(); rows.AddRange(f.Step(at, V("fps") > 0, load, V("spk") > 0 ? Enumerable.Repeat((at - 500, (double)V("ft")), (int)V("spk")).ToList() : [], SpikeFolder.LooksScene(V("grd"))));
         }
         rows.AddRange(f.Finish()); Console.WriteLine($"代用={useCpu}: {before}行 → {rows.Count}行（うち参考 {rows.Count(r => r.Level == Level.Info)}）");
         foreach (var r in rows) Console.WriteLine($"  {DateTimeOffset.FromUnixTimeMilliseconds(r.At).LocalDateTime:HH:mm:ss} {r.Level} {r.Message}{(r.FindCause ? string.Join(" / ", CauseFinder.ForSpikes(past, events, r.CauseTimes!, "Client-Win64-Shipping")) : "")}");
@@ -449,7 +504,7 @@ if (args.Contains("--system"))
     Test("電源設定の読み書き（同じ値）", () =>
     {
         var plan = PowerProvider.GetActivePlan();
-        foreach (var (g, s) in new[] { (PowerProvider.UsbGroup, PowerProvider.UsbSuspend), (PowerProvider.PcieGroup, PowerProvider.PcieAspm) })
+        foreach (var (g, s) in new[] { (PowerProvider.UsbGroup, PowerProvider.UsbSuspend), (PowerProvider.PcieGroup, PowerProvider.PcieAspm), (PowerProvider.ButtonGroup, PowerProvider.PowerButton) })
         {
             uint ac = PowerProvider.ReadAc(plan, g, s)!.Value, dc = PowerProvider.ReadDc(plan, g, s)!.Value;
             True(PowerProvider.Write(plan, g, s, ac, dc), "書き込み失敗"); Eq(ac, PowerProvider.ReadAc(plan, g, s)!.Value); Eq(dc, PowerProvider.ReadDc(plan, g, s)!.Value);
@@ -465,10 +520,16 @@ if (args.Contains("--system"))
     Test("Wi-Fi の電波強度", () => { using var w = new WifiProvider(); Console.WriteLine($"  Wi-Fi {w.ReadDbm()} dBm"); });
     Test("固定キーの読み書き（同じ値）", () => { var f = WindowsSettings.ReadShortcutFlags()!; Console.WriteLine($"  固定キー {string.Join(",", f)}"); True(WindowsSettings.WriteShortcutFlags(f)); True(f.SequenceEqual(WindowsSettings.ReadShortcutFlags()!)); });
     Test("マウス加速の読み書き（同じ値）", () => { var m = WindowsSettings.ReadMouseParams()!; Console.WriteLine($"  マウス加速 {string.Join(",", m)}"); True(WindowsSettings.WriteMouseParams(m)); True(m.SequenceEqual(WindowsSettings.ReadMouseParams()!)); });
+    Test("リフレッシュレートの読み取りと変更の可否（画面は変えない）", () =>
+    {
+        var m = DisplayProvider.ReadRates()!; Console.WriteLine($"  {m.Device} 今 {m.Now}Hz / {string.Join(",", m.Choices)} / GPU スケジューリング {DisplayProvider.ReadGpuScheduling()}");
+        True(m.Choices.Contains(m.Now)); foreach (int hz in m.Choices) True(DisplayProvider.SetRate(m.Device, hz, false, testOnly: true), $"{hz}Hz"); Eq(m.Now, DisplayProvider.ReadRates()!.Now);
+    });
     Test("スリープの設定の読み取り", () => { var st = PowerProvider.ReadPlan(PowerProvider.GetActivePlan()); Console.WriteLine($"  {st} / {WindowsSettings.Read()}"); True(st.StaysAwake is not null); });
     Test("過去の異常の読み取り", () => { var h = EventLogProvider.Read(DateTime.UtcNow.AddDays(-1)); Console.WriteLine($"  過去の異常 {h.Items.Count}件（訂正済み {h.Items.Count(f => f.Corrected)}件）"); True(h.Readable);
         using var w = new FaultWatcher(DateTime.UtcNow.AddDays(-1), true); w.Start(); int n = 0; for (int i = 0; i < 30 && n < h.Items.Count; i++) { Thread.Sleep(100); n += w.Take()?.Count ?? 0; }
         Console.WriteLine($"  通知で受け取った数 {n}件"); True(n >= h.Items.Count, "通知の受け取り"); });
+    Test("挿した USB ポートの読み取り", () => { var c = ControllerProvider.Read(); foreach (var x in c) Console.WriteLine($"  {x.Name} [{x.Mode}/{x.Connection}] ポート {x.Port}"); True(c.Where(x => x.Connection == "USB" && !x.Virtual).All(x => x.Port.Length > 0), "場所が分からない機器"); });
     Test("ログオン中のユーザーの照合", () => True(SettingsApplier.IsConsoleUser()));
 }
 

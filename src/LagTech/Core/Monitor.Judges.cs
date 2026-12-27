@@ -128,7 +128,7 @@ public sealed partial class Monitor
         _emptyTicks = f.Frames == 0 ? _emptyTicks + 1 : 0;
         s.Fps = _emptyTicks == 1 && !float.IsNaN(_prevFps) ? _prevFps : f.Fps; s.FrameMaxMs = f.MaxMs; s.Spikes = _spikes.Count;
         _folder.CritMs = th.FrameTimeCritMs;
-        _folder.Step(s.UnixMs, f.Frames > 0, SpikeFolder.LooksLoading(s.GameCpu, s.GameReadMBps, s.GpuUtil), _spikes, _folderOut);
+        _folder.Step(s.UnixMs, f.Frames > 0, SpikeFolder.LooksLoading(s.GameCpu, s.GameReadMBps, s.GpuUtil), _spikes, _folderOut, SpikeFolder.LooksScene(s.GameReadMBps));
         Emit(_folderOut);
         s.Loading = _folder.IsLoading(s.UnixMs);
     }
@@ -169,15 +169,17 @@ public sealed partial class Monitor
     private void JudgeGpu(in Sample s, Profile.ThresholdSection th)
     {
         uint r = s.GpuReasons;
+        // 正常な台でも、65℃前後で1秒だけ立つことがある（2026-12-26 の会場の記録）。続いたときだけ知らせる
+        _thermalSec = (r & GpuReason.SwThermal) != 0 ? _thermalSec + 1 : 0;
         if ((r & GpuReason.PowerBrake) != 0) Raise(EventKind.GpuThrottle, Level.Bad, Diagnosis.PowerBrakeText + "（電源側の供給不足の疑い）", 10);
         if ((r & GpuReason.HwThermal) != 0) Raise(EventKind.GpuThrottle, Level.Bad, $"GPU が過熱でクロックを下げました（{s.GpuTemp:0}℃）", 10);
-        else if ((r & GpuReason.SwThermal) != 0) Raise(EventKind.GpuThrottle, Level.Warn, $"GPU が温度制限に達しました（{s.GpuTemp:0}℃）", 30);
+        else if (_thermalSec >= 3) Raise(EventKind.GpuThrottle, Level.Warn, $"{Diagnosis.ThermalText}（{s.GpuTemp:0}℃）", 30);
         else if ((r & (GpuReason.HwSlowdown | GpuReason.PowerBrake)) == GpuReason.HwSlowdown) Raise(EventKind.GpuThrottle, Level.Bad, "GPU のハードウェア制限が作動", 10);
         // 負荷が変わった瞬間に1秒だけ立つことがあるため、続いたときだけ知らせる
         _powerCapSec = (r & GpuReason.SwPowerCap) != 0 ? _powerCapSec + 1 : 0;
         if (_powerCapSec < 2) return;
-        Raise(EventKind.GpuThrottle, Level.Info, "GPU が電力上限に達しています（高負荷時は正常）", 300);
-        if (s.Spikes > 0 && !s.Loading) Raise(EventKind.GpuThrottle, Level.Warn, "GPU の電力上限と同時にカクつきました", 10);
+        Raise(EventKind.GpuThrottle, Level.Info, "GPU がフル稼働しています（GPU 自体の性能の上限。電源の不足とは別で、高負荷時は正常）", 300);
+        if (s.Spikes > 0 && !s.Loading) Raise(EventKind.GpuThrottle, Level.Warn, "GPU に余裕がないときにカクつきました（GPU 自体の性能の上限。電源の不足とは別です）", 10);
     }
 
     private void JudgeCpu(in Sample s, Profile.ThresholdSection th)
@@ -230,10 +232,19 @@ public sealed partial class Monitor
         Raise(EventKind.Audio, Level.Warn, msg, 0); Notice?.Invoke(msg);
     }
 
-    private void JudgeControllers(IReadOnlyList<ControllerInfo> before, List<ControllerInfo> after)
+    private readonly PortWatch _ports = new();
+
+    private void JudgeControllers(IReadOnlyList<ControllerInfo> before, List<ControllerInfo> after, bool first)
     {
-        foreach (var c in before.Where(b => after.All(a => a.Path != b.Path))) Raise(EventKind.Controller, c.Mode == "Keyboard" ? Level.Info : Level.Warn, $"切断: {c.Name} [{c.Mode}]", 1, 0, c.Path);
-        foreach (var c in after.Where(a => before.All(b => a.Path != b.Path))) Raise(EventKind.Controller, Level.Info, $"接続: {c.Name} [{c.Mode}/{c.Connection}]", 1, 0, c.Path + "+");
+        static string At(ControllerInfo c) => c.Port.Length > 0 ? $" ポート {c.Port}" : "";
+        if (first) // 最初からつながっているものも、挿した場所を残す
+        {
+            foreach (var c in after.Where(c => c.Mode != "Keyboard")) Raise(EventKind.Controller, Level.Info, $"接続中: {c.Name} [{c.Mode}/{c.Connection}]{At(c)}", 0);
+            return;
+        }
+        foreach (var c in before.Where(b => after.All(a => a.Path != b.Path))) Raise(EventKind.Controller, c.Mode == "Keyboard" ? Level.Info : Level.Warn, $"切断: {c.Name} [{c.Mode}]{At(c)}", 1, 0, c.Path);
+        foreach (var c in after.Where(a => before.All(b => a.Path != b.Path))) Raise(EventKind.Controller, Level.Info, $"接続: {c.Name} [{c.Mode}/{c.Connection}]{At(c)}", 1, 0, c.Path + "+");
+        foreach (var text in _ports.Step(NowMs(), before, after)) Raise(EventKind.Controller, Level.Warn, text, 0);
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int L, T, R, B; }

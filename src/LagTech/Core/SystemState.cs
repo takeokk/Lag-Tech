@@ -37,6 +37,7 @@ public sealed record SystemState
     /// <summary>今回の Lag-Tech 起動後、直近5分のイベント</summary>
     public IReadOnlyList<LagEvent> Recent { get; init; } = [];
     public bool PreviousCrashed { get; init; }
+    public SuddenStop? Sudden { get; init; }
     public bool RestoreDetected { get; init; }
     public bool DataOnSystemDrive { get; init; }
     public string? StoreError { get; init; }

@@ -4,6 +4,11 @@ namespace LagTech.Providers;
 
 public sealed record DisplayInfo(string Name, string Adapter, int Width, int Height, double Hz, double MaxHz, bool Primary, bool Hdr, bool Cloned);
 
+/// <summary>メインモニターの、今の解像度で選べるリフレッシュレート（高い順）。</summary>
+public sealed record RefreshRates(string Device, int Now, IReadOnlyList<int> Choices);
+/// <summary>リフレッシュレートの変更。解像度は変えない。</summary>
+public sealed record RateChange(string Device, int Before, int Hz);
+
 public static unsafe class DisplayProvider
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -22,8 +27,10 @@ public static unsafe class DisplayProvider
     private struct DEVMODE
     {
         [FieldOffset(68)] public ushort dmSize;
+        [FieldOffset(72)] public uint Fields;
         [FieldOffset(172)] public int Width;
         [FieldOffset(176)] public int Height;
+        [FieldOffset(180)] public uint Flags;
         [FieldOffset(184)] public int Frequency;
     }
 
@@ -67,6 +74,68 @@ public static unsafe class DisplayProvider
         return list;
     }
 
+    // ── リフレッシュレートの変更 ──
+    private const uint Interlaced = 2, FieldFrequency = 0x400000, FieldSize = 0x180000, UpdateRegistry = 1, TestOnly = 2;
+
+    public static RefreshRates? ReadRates()
+    {
+        foreach (var d in Devices())
+        {
+            if ((d.StateFlags & 5) != 5) continue; // 使用中のメインモニター
+            return ReadRates(d.DeviceName);
+        }
+        return null;
+    }
+
+    public static RefreshRates? ReadRates(string device)
+    {
+        var m = new DEVMODE { dmSize = 220 };
+        if (!EnumDisplaySettingsExW(device, -1, &m, 0)) return null;
+        var all = new HashSet<int>();
+        for (int i = 0; ; i++)
+        {
+            var e = new DEVMODE { dmSize = 220 };
+            if (!EnumDisplaySettingsExW(device, i, &e, 0)) break;
+            if (e.Width == m.Width && e.Height == m.Height && (e.Flags & Interlaced) == 0 && e.Frequency > 1) all.Add(e.Frequency);
+        }
+        return new(device, m.Frequency, Selectable(all, m.Frequency));
+    }
+
+    /// <summary>59 と 60（59.94Hz と 60Hz）のように1違いで並ぶものは、今の値か、大きい方だけを残す。</summary>
+    public static List<int> Selectable(IReadOnlySet<int> all, int now) =>
+        [.. all.Where(h => h == now || (!all.Contains(h + 1) && h + 1 != now && h - 1 != now)).OrderDescending()];
+
+    /// <param name="save">false なら、再起動すると元に戻る一時的な変更</param>
+    /// <param name="testOnly">変更できるかを確かめるだけで、画面は変えない</param>
+    public static bool SetRate(string device, int hz, bool save, bool testOnly = false)
+    {
+        var m = new DEVMODE { dmSize = 220 };
+        if (!EnumDisplaySettingsExW(device, -1, &m, 0)) return false;
+        m.Frequency = hz; m.Fields = FieldFrequency | FieldSize;
+        if (ChangeDisplaySettingsExW(device, &m, 0, TestOnly, 0) != 0) return false;
+        return testOnly || ChangeDisplaySettingsExW(device, &m, 0, save ? UpdateRegistry : 0, 0) == 0;
+    }
+
+    /// <summary>GPU スケジューリングに対応しているか、今効いているか。読めなければ null</summary>
+    public static (bool supported, bool enabled)? ReadGpuScheduling()
+    {
+        const int Wddm27Caps = 70;
+        foreach (var d in Devices())
+        {
+            if ((d.StateFlags & 5) != 5) continue;
+            byte* open = stackalloc byte[80]; new Span<byte>(open, 80).Clear(); // 名前64バイト、アダプター +64
+            d.DeviceName.AsSpan().CopyTo(new Span<char>(open, 31));
+            if (D3DKMTOpenAdapterFromGdiDisplayName(open) != 0) return null;
+            uint adapter = *(uint*)(open + 64), caps = 0;
+            byte* q = stackalloc byte[24]; new Span<byte>(q, 24).Clear();
+            *(uint*)q = adapter; *(int*)(q + 4) = Wddm27Caps; *(nint*)(q + 8) = (nint)(&caps); *(uint*)(q + 16) = 4;
+            bool ok = D3DKMTQueryAdapterInfo(q) == 0;
+            D3DKMTCloseAdapter(&adapter);
+            return ok ? ((caps & 1) != 0, (caps & 2) != 0) : null;
+        }
+        return null;
+    }
+
     /// <summary>正確なリフレッシュレート・HDR・複製表示。キーは \\.\DISPLAYn。</summary>
     private static Dictionary<string, (double hz, bool hdr, int targets)> ReadConfig()
     {
@@ -100,6 +169,10 @@ public static unsafe class DisplayProvider
 
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern bool EnumDisplayDevicesW(string? dev, uint i, ref DISPLAY_DEVICE d, uint f);
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettingsExW(string dev, int mode, DEVMODE* m, uint f);
+    [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int ChangeDisplaySettingsExW(string dev, DEVMODE* m, nint hwnd, uint f, nint p);
+    [DllImport("gdi32")] private static extern int D3DKMTOpenAdapterFromGdiDisplayName(byte* p);
+    [DllImport("gdi32")] private static extern int D3DKMTQueryAdapterInfo(byte* p);
+    [DllImport("gdi32")] private static extern int D3DKMTCloseAdapter(uint* p);
     [DllImport("user32")] private static extern int GetDisplayConfigBufferSizes(uint f, out uint np, out uint nm);
     [DllImport("user32")] private static extern int QueryDisplayConfig(uint f, ref uint np, byte* p, ref uint nm, byte* m, nint topo);
     [DllImport("user32")] private static extern int DisplayConfigGetDeviceInfo(byte* h);

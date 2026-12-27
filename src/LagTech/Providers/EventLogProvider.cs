@@ -3,8 +3,11 @@ using System.Diagnostics.Eventing.Reader;
 
 namespace LagTech.Providers;
 
+/// <summary>「予期しない再起動」の種類。それ以外の異常は None</summary>
+public enum StopCause { None, Unknown, BlueScreen, PowerButton }
+
 /// <param name="Corrected">ハードウェアが自動で訂正したエラー。動作は続いている</param>
-public sealed record PastFault(DateTime LocalTime, string Kind, string Message, bool CurrentBoot, bool Corrected = false);
+public sealed record PastFault(DateTime LocalTime, string Kind, string Message, bool CurrentBoot, bool Corrected = false, StopCause Stop = StopCause.None);
 public sealed record FaultHistory(IReadOnlyList<PastFault> Items, DateTime? OldestRecord, bool Readable)
 {
     /// <summary>新しく起きたものを先頭に加える。訂正済みは上限までしか持たない。</summary>
@@ -56,7 +59,7 @@ public static class EventLogProvider
         return e.ProviderName switch
         {
             // 41 は再起動した後に書かれるので、内容は「その前の起動」の異常終了
-            "Microsoft-Windows-Kernel-Power" => new(t, "予期しない再起動", Bugcheck(e), false),
+            "Microsoft-Windows-Kernel-Power" => Unexpected(t, Number(e, 0), Number(e, 6)),
             "Display" => new(t, "GPUドライバー停止", "表示ドライバーが応答を停止し、回復しました", cur),
             _ => new(t, "ハードウェアエラー", $"{Part(e.Id)}（WHEA イベント {e.Id}）", cur, e.Level == 3),
         };
@@ -64,11 +67,17 @@ public static class EventLogProvider
 
     private static string Part(int id) => id switch { 17 => "PCI Express", 18 or 19 => "CPU", 20 => "AMD ノースブリッジ", 46 or 47 => "メモリ", _ => "部品は不明" };
 
-    private static string Bugcheck(EventRecord e)
+    /// <param name="bugcheck">ブルースクリーンの番号（BugcheckCode）。なければ 0</param>
+    /// <param name="button">電源ボタンが押された時刻（PowerButtonTimestamp）。長押しで切ったときに入る</param>
+    internal static PastFault Unexpected(DateTime t, ulong bugcheck, ulong button) =>
+        bugcheck != 0 ? new(t, "予期しない再起動", $"ブルースクリーン 0x{bugcheck:X}", false, Stop: StopCause.BlueScreen)
+        : button != 0 ? new(t, "予期しない再起動", "電源ボタンの長押しで切られた可能性", false, Stop: StopCause.PowerButton)
+        : new(t, "予期しない再起動", "電源断・強制終了・フリーズの可能性", false, Stop: StopCause.Unknown);
+
+    private static ulong Number(EventRecord e, int index)
     {
-        uint code = 0;
-        try { if (e.Properties.Count > 0) code = Convert.ToUInt32(e.Properties[0].Value); } catch (Exception x) when (x is InvalidCastException or FormatException or OverflowException) { }
-        return code == 0 ? "電源断・強制終了・フリーズの可能性" : $"ブルースクリーン 0x{code:X}";
+        try { return e.Properties.Count > index ? Convert.ToUInt64(e.Properties[index].Value) : 0; }
+        catch (Exception x) when (x is InvalidCastException or FormatException or OverflowException) { return 0; }
     }
 
     private static DateTime? Oldest()
@@ -117,5 +126,11 @@ public sealed class FaultWatcher(DateTime bootUtc, bool existing = false) : IDis
         return r;
     }
 
-    public void Dispose() { _watcher?.Dispose(); _watcher = null; }
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _watcher, null) is not { } w) return;
+        try { w.Enabled = false; } catch (Exception e) when (e is EventLogException or ObjectDisposedException) { }
+        w.EventRecordWritten -= OnWritten;
+        w.Dispose();
+    }
 }

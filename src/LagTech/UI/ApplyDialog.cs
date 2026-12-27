@@ -1,5 +1,6 @@
 using LagTech.Actions;
 using LagTech.Profiles;
+using LagTech.Providers;
 
 namespace LagTech.UI;
 
@@ -12,7 +13,12 @@ internal sealed class ApplyDialog : Form
 
     public ApplyItem Selected => _boxes.Where(b => b.box.Checked).Aggregate(ApplyItem.None, (a, b) => a | b.item);
 
-    public ApplyDialog(IReadOnlyList<ApplyOption> options)
+    private RateChange? _rate;
+    /// <summary>選んだリフレッシュレート。変えないなら null</summary>
+    public RateChange? Rate => Selected.HasFlag(ApplyItem.RefreshRate) ? _rate : null;
+
+    /// <param name="maxHeight">高さの上限。0 なら画面に合わせる（表示の確認用）</param>
+    public ApplyDialog(IReadOnlyList<ApplyOption> options, int maxHeight = 0)
     {
         SuspendLayout();
         AutoScaleDimensions = new(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
@@ -24,11 +30,16 @@ internal sealed class ApplyDialog : Form
         Label Note(string s, Padding margin) => new() { Text = s, AutoSize = true, ForeColor = Theme.Sub, Font = Theme.Small, MaximumSize = new(560, 0), Margin = margin };
         Wide(new Label { Text = "適用する設定を選んでください。", AutoSize = true, Margin = new(3, 0, 3, 12) });
         Wide(_all);
+        // 項目が多いので、画面が低いPCでは項目の部分だけをスクロールさせ、「適用」が画面の外に出ないようにする
+        var list = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = Padding.Empty };
+        var scroll = new Panel { AutoScroll = true, Margin = Padding.Empty };
+        scroll.Controls.Add(list); Wide(scroll);
         foreach (var o in options)
         {
-            var box = new CheckBox { Text = o.Title, AutoSize = true, Checked = o.Needed, Enabled = o.Needed, Margin = new(20, 4, 24, 4) };
+            var box = new CheckBox { Text = o.Title, AutoSize = true, Checked = o.Needed && !o.Optional, Enabled = o.Needed && o.Rates is null, Margin = new(20, 3, 24, 3) };
             box.CheckedChanged += (_, _) => Sync();
-            t.Controls.Add(box); t.Controls.Add(Note(o.Current, new(3, 7, 3, 3)));
+            list.Controls.Add(box); list.Controls.Add(o.Rates is { } rates ? RatePicker(box, rates) : Note(o.Current, new(3, 6, 3, 2)));
+            if (o.Note.Length > 0) { var n = Note(o.Note, new(40, 0, 3, 6)); list.Controls.Add(n); list.SetColumnSpan(n, 2); }
             _boxes.Add((box, o.Item));
         }
         Wide(Note("変更前の値を保存し、「設定を元に戻す」で戻せます（音声の切り替えを除く）。", new(3, 14, 3, 12)));
@@ -39,7 +50,29 @@ internal sealed class ApplyDialog : Form
 
         _all.Click += (_, _) => { bool on = _all.CheckState != CheckState.Checked; foreach (var (b, _) in _boxes) if (b.Enabled) b.Checked = on; };
         Sync();
+        Load += (_, _) =>
+        {
+            var area = Screen.FromControl(Owner ?? this).WorkingArea; scroll.Size = list.Size; PerformLayout();
+            int over = Height - (maxHeight > 0 ? maxHeight : area.Height - 20);
+            if (over > 0) scroll.Size = new(list.Width + SystemInformation.VerticalScrollBarWidth, Math.Max(100, list.Height - over));
+            PerformLayout(); Location = new(area.X + (area.Width - Width) / 2, area.Y + Math.Max(0, (area.Height - Height) / 2));
+        };
         ResumeLayout(false); PerformLayout();
+    }
+
+    /// <summary>今と違う値を選んだときだけ、項目を選べるようにする。</summary>
+    private ComboBox RatePicker(CheckBox box, RefreshRates rates)
+    {
+        var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, Font = Theme.Small, Margin = new(3, 2, 3, 2), AccessibleName = box.Text };
+        foreach (int hz in rates.Choices) c.Items.Add(hz == rates.Now ? $"{hz}Hz（今）" : $"{hz}Hz");
+        c.SelectedIndex = rates.Choices.ToList().IndexOf(rates.Now);
+        c.MouseWheel += (_, e) => ((HandledMouseEventArgs)e).Handled = true; // 一覧をスクロールするつもりの操作で変えない
+        c.SelectedIndexChanged += (_, _) =>
+        {
+            int hz = rates.Choices[c.SelectedIndex]; bool change = hz != rates.Now;
+            _rate = change ? new(rates.Device, rates.Now, hz) : null; box.Enabled = change; box.Checked = change; Sync();
+        };
+        return c;
     }
 
     private void Sync()
@@ -47,6 +80,6 @@ internal sealed class ApplyDialog : Form
         int can = _boxes.Count(b => b.box.Enabled), on = _boxes.Count(b => b.box.Checked);
         _all.Enabled = can > 0; _all.CheckState = on == 0 ? CheckState.Unchecked : on == can ? CheckState.Checked : CheckState.Indeterminate;
         _ok.Enabled = on > 0;
-        if (can == 0) _all.Text = "変更が必要な設定はありません";
+        _all.Text = can == 0 ? "変更が必要な設定はありません" : "すべて選ぶ";
     }
 }

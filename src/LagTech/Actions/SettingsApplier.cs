@@ -30,6 +30,12 @@ public sealed class UndoRecord
     public string? DirectXSettingsBefore { get; set; }
     /// <summary>Windows Update の一時停止。値がなかったものは null</summary>
     public Dictionary<string, string?>? UpdatePause { get; set; }
+    /// <summary>自動再生と案内。値がなかったものは null</summary>
+    public Dictionary<string, int?> UserValues { get; set; } = [];
+    /// <summary>GPU スケジューリング。値がなかったものは null</summary>
+    public Dictionary<string, int?>? Hags { get; set; }
+    /// <summary>最初に変える前のリフレッシュレートと、適用した値</summary>
+    public RateChange? Rate { get; set; }
     public string? AudioOutputId { get; set; }
     public string? AudioInputId { get; set; }
 }
@@ -77,9 +83,10 @@ public sealed class SettingsApplier(string machineDir, string localDir)
     }
 
     /// <summary>変更前の値を保存してから適用する。保存できなければ何も変更しない。</summary>
-    public List<string> Apply(Profile p, ApplyItem items)
+    /// <param name="rate">RefreshRate を選んだときの変更内容</param>
+    public List<string> Apply(Profile p, ApplyItem items, RateChange? rate = null)
     {
-        bool plan = items.HasFlag(ApplyItem.Plan), usb = items.HasFlag(ApplyItem.Usb), pcie = items.HasFlag(ApplyItem.Pcie), sleep = items.HasFlag(ApplyItem.Sleep);
+        bool plan = items.HasFlag(ApplyItem.Plan), usb = items.HasFlag(ApplyItem.Usb), pcie = items.HasFlag(ApplyItem.Pcie), sleep = items.HasFlag(ApplyItem.Sleep), button = items.HasFlag(ApplyItem.PowerButton);
         var log = new List<string>();
         bool hadUndo = HasUndo;
         var undo = LoadUndo() ?? new UndoRecord { At = DateTime.Now, Profile = Profile.Name };
@@ -90,7 +97,7 @@ public sealed class SettingsApplier(string machineDir, string localDir)
             undo.AcModeBefore ??= mode;
             actions.Add(() => Result("電源モード「最適なパフォーマンス」を適用", PowerProvider.SetAcMode(PowerProvider.BestPerformanceMode)));
         }
-        if (plan || usb || pcie || sleep)
+        if (plan || usb || pcie || sleep || button)
         {
             var before = PowerProvider.GetActivePlan();
             var target = (plan ? PowerProvider.PlanGuid(p.Power.TargetPlan) : null) ?? before;
@@ -115,14 +122,19 @@ public sealed class SettingsApplier(string machineDir, string localDir)
                 // 電池で使うときの値は変えない。1つ失敗しても、残りは書く
                 if (timers.Count > 0) actions.Add(() => Result("電源接続中のスリープ・画面オフ・ディスク停止を「なし」に変更", timers.Count(t => PowerProvider.Write(t.Plan, t.Group, t.Setting, 0, t.Dc)) == timers.Count));
             }
+            if (button && PowerProvider.ReadAc(target, PowerProvider.ButtonGroup, PowerProvider.PowerButton) is { } press && press != 0 && PowerProvider.ReadDc(target, PowerProvider.ButtonGroup, PowerProvider.PowerButton) is { } pressDc)
+            {
+                if (!undo.PowerValues.Any(v => v.Plan == target && v.Setting == PowerProvider.PowerButton)) undo.PowerValues.Add(new(target, PowerProvider.ButtonGroup, PowerProvider.PowerButton, press, pressDc));
+                actions.Add(() => Result("電源ボタンを押したときの動作を「何もしない」に変更", PowerProvider.Write(target, PowerProvider.ButtonGroup, PowerProvider.PowerButton, 0, pressDc)));
+            }
             if (target == before && actions.Count > modeActions) actions.Add(() => PowerProvider.SetActivePlan(target) ? null : "失敗: 省電力の変更を反映できません"); // 書いた値は、プランを適用し直すと効く
             else if (target != before) actions.Add(() => Result($"電源プラン「{PowerProvider.PlanName(target)}」を適用", PowerProvider.SetActivePlan(target)));
         }
-        const ApplyItem PerUser = ApplyItem.GameMode | ApplyItem.Recording | ApplyItem.ShortcutKeys | ApplyItem.MouseAccel | ApplyItem.Notifications | ApplyItem.WindowedOpt;
+        const ApplyItem PerUser = ApplyItem.GameMode | ApplyItem.Recording | ApplyItem.ShortcutKeys | ApplyItem.MouseAccel | ApplyItem.Notifications | ApplyItem.WindowedOpt | ApplyItem.AutoPlay | ApplyItem.Suggestions;
         if ((items & PerUser) != 0 && !IsConsoleUser())
         {
             items &= ~PerUser;
-            log.Add("ログオン中のユーザーと実行ユーザーが違うため、ユーザー別の設定（ゲームモード・録画・固定キー・マウス・通知・ウィンドウ最適化）は変更しません。Windows の設定から変更してください");
+            log.Add("ログオン中のユーザーと実行ユーザーが違うため、ユーザー別の設定（ゲームモード・録画・固定キー・マウス・通知・案内・自動再生・ウィンドウ最適化）は変更しません。Windows の設定から変更してください");
         }
         if (items.HasFlag(ApplyItem.GameMode) && p.Windows.EnableGameMode && !ReadGameMode())
         {
@@ -153,6 +165,26 @@ public sealed class SettingsApplier(string machineDir, string localDir)
         {
             if (!undo.WindowedOptChanged) { undo.DirectXSettingsBefore = dx; undo.WindowedOptChanged = true; }
             actions.Add(() => Result("ウィンドウゲームの最適化をオン", WindowsSettings.WriteDirectXGlobalSettings(WindowsSettings.WithWindowedOpt(dx))));
+        }
+        void User(ApplyItem item, IReadOnlyDictionary<string, int?> want, string name)
+        {
+            if (!items.HasFlag(item)) return;
+            var now = WindowsSettings.ReadValues(want);
+            if (want.All(v => now[v.Key] == v.Value)) return;
+            foreach (var (k, v) in now) undo.UserValues.TryAdd(k, v);
+            actions.Add(() => Result(name, WindowsSettings.WriteValues(want)));
+        }
+        User(ApplyItem.Suggestions, WindowsSettings.SuggestionsOff, "Windows の案内をオフ");
+        User(ApplyItem.AutoPlay, WindowsSettings.AutoPlayOff, "自動再生をオフ");
+        if (items.HasFlag(ApplyItem.Hags))
+        {
+            undo.Hags ??= WindowsSettings.ReadValues(WindowsSettings.HagsOn, Registry.LocalMachine);
+            actions.Add(() => Result("GPU スケジューリングをオン（再起動後に有効）", WindowsSettings.WriteValues(WindowsSettings.HagsOn, Registry.LocalMachine)));
+        }
+        if (items.HasFlag(ApplyItem.RefreshRate) && rate is not null)
+        {
+            undo.Rate = rate with { Before = undo.Rate is { } first && first.Device == rate.Device ? first.Before : rate.Before };
+            actions.Add(() => Result($"リフレッシュレートを {rate.Hz}Hz に変更", DisplayProvider.SetRate(rate.Device, rate.Hz, true)));
         }
         if (items.HasFlag(ApplyItem.UpdatePause))
         {
@@ -200,7 +232,7 @@ public sealed class SettingsApplier(string machineDir, string localDir)
         if (LoadUndo() is not { } u) { log.Add(HasUndo ? "失敗: 変更前の記録が読めません" : "元に戻す設定はありません"); return log; }
         bool ok = true;
         foreach (var v in u.PowerValues) ok &= PowerProvider.Write(v.Plan, v.Group, v.Setting, v.Ac, v.Dc);
-        if (u.PowerValues.Count > 0) log.Add(Result("省電力・スリープの設定を復元", ok));
+        if (u.PowerValues.Count > 0) log.Add(Result("省電力・スリープ・電源ボタンの設定を復元", ok));
         if (u.PlanId is { } plan) { bool r = PowerProvider.SetActivePlan(plan); ok &= r; log.Add(Result($"電源プラン「{PowerProvider.PlanName(plan)}」を復元", r)); }
         else if (u.PowerValues.Count > 0) ok &= PowerProvider.SetActivePlan(PowerProvider.GetActivePlan());
         if (u.AcModeBefore is { } mode) { bool r = PowerProvider.SetAcMode(mode); ok &= r; log.Add(Result($"電源モード「{PowerProvider.ModeName(mode)}」を復元", r)); }
@@ -210,6 +242,14 @@ public sealed class SettingsApplier(string machineDir, string localDir)
         if (u.MouseParams is { } mouse) { bool r = IsConsoleUser() && WindowsSettings.WriteMouseParams(mouse); ok &= r; log.Add(Result("ポインターの精度を高める設定を復元", r)); }
         if (u.ToastChanged) { bool r = IsConsoleUser() && WindowsSettings.WriteToastEnabled(u.ToastBefore); ok &= r; log.Add(Result("通知のポップアップ設定を復元", r)); }
         if (u.WindowedOptChanged) { bool r = IsConsoleUser() && WindowsSettings.WriteDirectXGlobalSettings(u.DirectXSettingsBefore); ok &= r; log.Add(Result("ウィンドウゲームの最適化を復元", r)); }
+        if (u.UserValues.Count > 0) { bool r = IsConsoleUser() && WindowsSettings.WriteValues(u.UserValues); ok &= r; log.Add(Result("Windows の案内・自動再生を復元", r)); }
+        if (u.Hags is { } hags) { bool r = WindowsSettings.WriteValues(hags, Registry.LocalMachine); ok &= r; log.Add(Result("GPU スケジューリングを復元（再起動後に有効）", r)); }
+        if (u.Rate is { } rate)
+        {
+            // モニターを替えた後などで元の値を選べないときは、戻しようがないので記録を残さない
+            if (DisplayProvider.ReadRates(rate.Device) is not { } now || !now.Choices.Contains(rate.Before)) log.Add($"確認: 今のモニターでは {rate.Before}Hz を選べないため、リフレッシュレートは変更しません");
+            else { bool r = now.Now == rate.Before || DisplayProvider.SetRate(rate.Device, rate.Before, true); ok &= r; log.Add(Result($"リフレッシュレートを {rate.Before}Hz に復元", r)); }
+        }
         if (u.UpdatePause is { } pause) { bool r = WindowsSettings.WritePause(pause); ok &= r; log.Add(Result("Windows Update の一時停止を復元", r)); }
         if (ok) { TryDelete(UndoPath); TryDelete(LocalUndoPath); } else log.Add("戻せなかった項目があるため、変更前の記録を残しました");
         return log;

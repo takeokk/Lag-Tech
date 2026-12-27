@@ -52,7 +52,7 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <header>
 <h1><span>ゲーミングイベント用PC<wbr>リアルタイムモニタリングツール</span>Lag-Tech</h1>
 <p>ラグや遅延の原因を随時監視！<wbr>ゲームに影響を及ぼさずにトラブル解決をサポート！</p>
-<p class="get"><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.7/Lag-Tech-0.6.7.zip">試験版 0.6.7 をダウンロード</a> <small>Windows 64ビット用・zip 42MB</small></p>
+<p class="get"><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.8/Lag-Tech-0.6.8.zip">試験版 0.6.8 をダウンロード</a> <small>Windows 64ビット用・zip 42MB</small></p>
 <div class="shot"><img src="img/ok.png" width="1890" height="1131" alt="健康診断の画面。上の緑の帯に「正常」、その下に電源、GPU、CPU、映像出力、オーディオ、コントローラーなどの状態が並んでいる"></div>
 </header>
 
@@ -67,17 +67,19 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <h2>Windowsの設定を一括で<wbr>ゲーミング仕様に変更！</h2>
 <p>電源、通知、録画など、ゲームの妨げになりやすい Windows の設定を、1つの画面でまとめて変えられます。今の設定を調べ、変更が必要な項目だけに最初からチェックを入れます。変えたくない項目は、チェックを外せます。</p>
 <div class="two apply">
-<figure><div class="shot"><img src="img/apply.png" width="1125" height="976" loading="lazy" alt="基本ゲーミング設定の一括適用の画面。電源プラン、USBの省電力、通知のポップアップ、Windows Updateなど13項目が、チェックボックスと今の状態つきで並んでいる"></div>
+<figure><div class="shot"><img src="img/apply.png" width="1125" height="1234" loading="lazy" alt="基本ゲーミング設定の一括適用の画面。電源プラン、USBの省電力、通知のポップアップ、Windows Update、リフレッシュレートなど18項目が、チェックボックスと今の状態つきで並んでいる"></div>
 <figcaption>右側に今の状態が出ます。「設定済み」の項目は変更しません。</figcaption></figure>
 <div>
 <h3>性能を抑えない</h3>
 <p>電源プラン、電源モード、ゲームモード、ウィンドウゲームの最適化（DirectX 10・11 のゲーム）</p>
 <h3>省電力で止めない</h3>
-<p>USB・PCIe の省電力、スリープ・画面オフ・ディスク停止</p>
+<p>USB・PCIe の省電力、スリープ・画面オフ・ディスク停止、本体の電源ボタンの誤操作（長押しでは切れます）</p>
 <h3>対戦中に割り込ませない</h3>
-<p>通知のポップアップ、固定キー（Shift 5回など）、バックグラウンド録画、Windows Update（7日間の停止）</p>
+<p>通知のポップアップ、固定キー（Shift 5回など）、バックグラウンド録画、自動再生、Windows の案内、Windows Update（7日間の停止）</p>
 <h3>操作と音をそろえる</h3>
 <p>マウス加速、コントローラーに移った音の出力先</p>
+<h3>必要な台だけ変える</h3>
+<p>リフレッシュレート（値を選択）、GPU スケジューリング（再起動後に有効）</p>
 </div>
 </div>
 <p>変更前の値を保存するので、「設定を元に戻す」を押せば戻せます（音の出力先を除く）。Windows Update は、7日たつと自動で再開します。</p>
@@ -86,20 +88,20 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 <section>
 <h2>起動しているだけで、ログを取得</h2>
 <p>ラグやカクつきの原因になりそうなことを検知すると、時刻つきで「イベント」タブに表示します。画面を閉じても記録は続くので、あとから見返せます。大きなカクつきは、その前後の状態から原因の候補も自動で探します。続けて起きたときは、何か所に当てはまるかも分かります。</p>
-<figure><div class="shot"><img src="img/log.png" width="1890" height="516" loading="lazy" alt="イベントの画面。Windows Update がCPUを34%使用、カクつき最大58.3ms、音声の出力先の変更などが、時刻つきで並んでいる"></div>
+<figure><div class="shot"><img src="img/log.png" width="1890" height="636" loading="lazy" alt="イベントの画面。Windows Update がCPUを34%使用、大きなカクつき最大58.3ms、その原因候補、音声の出力先の変更などが、時刻つきで並んでいる"></div>
 <figcaption>カクつきの4秒前に、Windows Update が CPU を使い始めていた例。読み込み中のカクつきは「参考」として分けます。</figcaption></figure>
 </section>
 
 <section>
 <h2>PC内部だけでなく、<wbr>電源が原因の問題までモニタリング</h2>
-<p>電源ケーブルの抜けや AC アダプターの力不足に加え、GPU が電力不足で性能を落としたときも知らせます。コンセント、タコ足配線、電源ユニットなど、確認する場所も表示します。</p>
+<p>電源ケーブルの抜けや AC アダプターの力不足に加え、GPU が電力不足で性能を落としたときも知らせます。コンセント、タコ足配線、電源ユニットなど、確認する場所も表示します。記録中に PC が突然落ちたときは、次に開いたときに知らせます。</p>
 <figure><div class="shot"><img src="img/power.png" width="1870" height="134" loading="lazy" alt="一覧の先頭に、電力の供給について「不足の疑い」という異常が出て、コンセント・タコ足配線・電源ユニットを確認するよう案内している"></div></figure>
 </section>
 
 <section>
 <h2>デバイスやコントローラーの<wbr>接続モードも監視</h2>
-<p>コントローラーが XInput と PlayStation のどちらのモードか、USB と Bluetooth のどちらでつながっているかが分かります。対戦中に抜けたときも、時刻を記録します。</p>
-<figure><div class="shot"><img src="img/pads.png" width="1890" height="330" loading="lazy" alt="コントローラーの画面。アーケードコントローラーはXInputでUSB接続、Wireless ControllerはPlayStationモードでBluetooth接続と出ている"></div></figure>
+<p>コントローラーが XInput と PlayStation のどちらのモードか、USB と Bluetooth のどちらでつながっているかが分かります。対戦中に抜けたときは、時刻と挿していた USB ポートを記録し、同じポートで切断と再接続が続くと知らせます。</p>
+<figure><div class="shot"><img src="img/pads.png" width="1890" height="308" loading="lazy" alt="コントローラーの画面。アーケードコントローラーはXInputでUSB接続、挿したポートは3、Wireless ControllerはPlayStationモードでBluetooth接続と出ている"></div></figure>
 </section>
 
 <section>
@@ -140,11 +142,11 @@ footer{color:var(--sub);font-size:14px;padding-block:28px}
 
 <section class="ask">
 <h2>テストに協力してくださる方へ</h2>
-<p>試験版（0.6.7）です。動作の確認は、まだ開発用の PC が中心です。いろいろな PC で試した結果を集めています。</p>
+<p>試験版（0.6.8）です。動作の確認は、まだ開発用の PC が中心です。いろいろな PC で試した結果を集めています。</p>
 <div class="two" style="margin-top:32px">
 <div class="keep"><h3>始め方</h3>
 <ol>
-<li><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.7/Lag-Tech-0.6.7.zip">zip をダウンロード</a>して展開します。</li>
+<li><a href="https://github.com/takeokk/Lag-Tech/releases/download/v0.6.8/Lag-Tech-0.6.8.zip">zip をダウンロード</a>して展開します。</li>
 <li>LagTech.exe を開き、確認が出たら「はい」を押します。</li>
 <li>いつもどおりゲームで遊びます。画面は × で閉じても、見張りは続きます。</li>
 </ol>

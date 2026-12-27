@@ -11,8 +11,15 @@ namespace LagTech.Providers;
 /// <param name="AcMode">電源接続中の電源モード。対応していない Windows では null</param>
 /// <param name="MouseAccel">ポインターの精度を高める（マウス加速）が有効か。読めなければ null</param>
 /// <param name="ToastEnabled">通知ポップアップ（トースト通知）が有効か</param>
+/// <param name="AutoPlay">USB メモリなどを挿したときの自動再生が有効か</param>
+/// <param name="Suggestions">初期設定の続きやヒントの案内が、1つでも有効か</param>
+/// <param name="Hags">GPU スケジューリングの状態。分からなければ null</param>
+/// <param name="Rates">メインモニターで選べるリフレッシュレート。読めなければ null</param>
 /// <param name="WindowedOpt">ウィンドウゲームの最適化がオンか。対応していない Windows では null</param>
-public sealed record WindowsState(bool? ShortcutKeys, bool Recording, DateTime? PausedUntil, Guid? AcMode, bool? MouseAccel, bool ToastEnabled, bool? WindowedOpt);
+public sealed record WindowsState(bool? ShortcutKeys, bool Recording, DateTime? PausedUntil, Guid? AcMode, bool? MouseAccel, bool ToastEnabled, bool? WindowedOpt, bool AutoPlay = false, bool Suggestions = false, HagsState? Hags = null, RefreshRates? Rates = null);
+
+/// <summary>GPU スケジューリングの状態。Pending は、再起動するとオンになる</summary>
+public enum HagsState { Unsupported, Off, Pending, On }
 
 /// <summary>固定キー・バックグラウンド録画・Windows Update・マウス加速・通知・ウィンドウゲーム最適化の設定。変更前の値の保存は SettingsApplier が行う。</summary>
 public static unsafe class WindowsSettings
@@ -33,7 +40,11 @@ public static unsafe class WindowsSettings
         PowerProvider.ReadUserMode(true),
         ReadMouseParams() is { } m ? IsMouseAccel(m) : null,
         ReadToastEnabled() != 0,
-        SupportsWindowedOpt ? IsWindowedOptOn(ReadDirectXGlobalSettings()) : null);
+        SupportsWindowedOpt ? IsWindowedOptOn(ReadDirectXGlobalSettings()) : null,
+        ReadValues(AutoPlayOff)[AutoPlayValue] != 1,
+        ReadValues(SuggestionsOff).Any(v => v.Value != 0),
+        ReadHags(),
+        DisplayProvider.ReadRates());
 
     // ── 固定キー・フィルターキー・切り替えキー ──
     private const uint On = 1, HotkeyActive = 4, ConfirmHotkey = 8;
@@ -100,6 +111,45 @@ public static unsafe class WindowsSettings
     {
         using var k = (root ?? Registry.LocalMachine).CreateSubKey(UpdateUx);
         foreach (var (n, v) in values) if (v is null) k.DeleteValue(n, false); else k.SetValue(n, v, RegistryValueKind.String);
+    });
+
+    // ── 自動再生・案内・GPU スケジューリング（数値の設定。名前は「キー|値の名前」） ──
+    private const string AutoPlayValue = @"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers|DisableAutoplay";
+    private const string Content = @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager|SubscribedContent-";
+
+    public static readonly IReadOnlyDictionary<string, int?> AutoPlayOff = new Dictionary<string, int?> { [AutoPlayValue] = 1 };
+
+    /// <summary>「設定」の 通知 → 追加の設定 にある3つ。公開された仕様ではない</summary>
+    public static readonly IReadOnlyDictionary<string, int?> SuggestionsOff = new Dictionary<string, int?>
+    {
+        [Content + "310093Enabled"] = 0, [Content + "338389Enabled"] = 0, [@"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement|ScoobeSystemSettingEnabled"] = 0,
+    };
+
+    private const string HagsValue = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers|HwSchMode";
+    /// <summary>ハードウェア アクセラレータによる GPU スケジューリング（1 = オフ、2 = オン）。再起動後に効く</summary>
+    public static readonly IReadOnlyDictionary<string, int?> HagsOn = new Dictionary<string, int?> { [HagsValue] = 2 };
+
+    /// <summary>値がない PC の既定はドライバー次第なので、実際に効いているかを Windows に尋ねる。</summary>
+    private static HagsState? ReadHags() => DisplayProvider.ReadGpuScheduling() is { } g ? HagsStateOf(g.supported, g.enabled, ReadValues(HagsOn, Registry.LocalMachine)[HagsValue]) : null;
+
+    public static HagsState HagsStateOf(bool supported, bool enabled, int? value) =>
+        !supported ? HagsState.Unsupported : value == 2 && !enabled ? HagsState.Pending : enabled && value != 1 ? HagsState.On : HagsState.Off;
+
+    /// <summary>今の値。値がないものは null。</summary>
+    public static Dictionary<string, int?> ReadValues(IReadOnlyDictionary<string, int?> names, RegistryKey? root = null) => names.Keys.ToDictionary(n => n, n =>
+    {
+        int i = n.IndexOf('|'); using var k = (root ?? Registry.CurrentUser).OpenSubKey(n[..i]);
+        return k?.GetValue(n[(i + 1)..]) as int?;
+    });
+
+    /// <summary>null の値は消す。</summary>
+    public static bool WriteValues(IReadOnlyDictionary<string, int?> values, RegistryKey? root = null) => Try(() =>
+    {
+        foreach (var (n, v) in values)
+        {
+            int i = n.IndexOf('|'); using var k = (root ?? Registry.CurrentUser).CreateSubKey(n[..i]);
+            if (v is { } x) k.SetValue(n[(i + 1)..], x, RegistryValueKind.DWord); else k.DeleteValue(n[(i + 1)..], false);
+        }
     });
 
     // ── ポインターの精度を高める（マウス加速） ──
